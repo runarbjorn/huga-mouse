@@ -1,0 +1,93 @@
+"""Interactive desktop smoke check for the control panel. Does not open the camera."""
+import os
+import time
+import tkinter as tk
+from unittest.mock import patch
+from hugamus import App, WIN
+from motion import defaults
+
+
+def check():
+    r=tk.Tk()
+    r.geometry('+75+75')
+    with patch('profiles.read',return_value=('Demo',{'Demo':dict(defaults(),classic=True)})):
+        a=App(r)
+    errors=[]
+    r.report_callback_exception=lambda kind,value,tb:errors.append(value)
+    def spin(seconds=.12):
+        end=time.monotonic()+seconds
+        while time.monotonic()<end:
+            r.update()
+            time.sleep(.01)
+        assert not errors,errors
+    try:
+        spin()
+        print('screen',r.geometry(),flush=True)
+        for i in range(6):
+            a.nav[i].invoke()
+            spin(.05)
+            assert a.tabs.index('current')==i
+            node=a.tabs.winfo_children()[i]
+            assert node.winfo_reqheight()<=node.winfo_height()+2,(i,node.winfo_reqheight(),node.winfo_height())
+        a.nav[0].invoke()
+        a.vars['speed_x'].set(13)
+        assert a.cfg['speed_y']==13
+        a.vars['smooth'].set(118)
+        assert a.cfg['smooth']==118
+        a.change('classic',False)
+        spin()
+        a.change('classic',True)
+        spin()
+        a.mini()
+        spin()
+        a.show()
+        a.bar()
+        spin()
+        a.tools['right'].invoke()
+        assert a.cfg['dwell']
+        a.tools['none'].invoke()
+        a.toolbar.destroy()
+        a.toolbar=None
+        print('navigation, settings, mini, toolbar OK',flush=True)
+        if WIN:
+            import tray
+            import ctypes as c
+            from ctypes import wintypes as w
+            u=tray.U
+            hwnd=u.GetAncestor(r.winfo_id(),2)
+            tray_hwnd=a.tray.hwnd
+            assert a.tray.ready
+            class IconId(c.Structure):
+                _fields_=[('size',w.DWORD),('window',w.HWND),('id',w.UINT),('guid',c.c_byte*16)]
+            ident=IconId(c.sizeof(IconId),tray_hwnd,1)
+            rect=w.RECT()
+            def check_icon():
+                res=tray.S.Shell_NotifyIconGetRect(c.byref(ident),c.byref(rect))
+                print('Shell icon',res,rect.right-rect.left,rect.bottom-rect.top,flush=True)
+                assert res>=0 and rect.right>rect.left
+            check_icon()
+            for hide,show in [(0x10,tray.CALLBACK),(0x112,tray.REOPEN)]:
+                u.PostMessageW(hwnd,hide,0xf020 if hide==0x112 else 0,0)
+                spin(.5)
+                print(hex(hide),r.state(),bool(u.IsWindowVisible(hwnd)),flush=True)
+                assert r.state()=='withdrawn' and not u.IsWindowVisible(hwnd)
+                check_icon()
+                u.PostMessageW(tray_hwnd,show,1,0x202)
+                spin(.45)
+                assert r.state()=='normal' and u.IsWindowVisible(hwnd)
+            with patch.object(u,'TrackPopupMenu',return_value=4):
+                u.PostMessageW(tray_hwnd,tray.CALLBACK,1,0x205)
+                spin(.25)
+                assert a.small and a.small.winfo_exists()
+                a.show()
+                spin()
+            print('X, minimize, icon, reopen, menu OK',flush=True)
+    finally:
+        a.close()
+    if WIN:
+        assert not u.IsWindow(tray_hwnd)
+    print('PASS',flush=True)
+
+
+if __name__=='__main__':
+    check()
