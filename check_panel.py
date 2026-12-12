@@ -10,7 +10,15 @@ from motion import defaults
 def check():
     r=tk.Tk()
     r.geometry('+75+75')
-    with patch('profiles.read',return_value=('Demo',{'Demo':dict(defaults(),classic=True)})):
+    from contextlib import ExitStack
+    from pathlib import Path
+    import tempfile
+    with ExitStack() as stack:
+        stack.enter_context(patch('profiles.read',return_value=('Demo',{'Demo':dict(defaults(),classic=True)})))
+        stack.enter_context(patch.dict(os.environ,{'HUGAMOUSE_INPUT':'usb'}))
+        if WIN:
+            root=Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            stack.enter_context(patch('windows.SN',root/'absent.exe'))
         a=App(r)
     errors=[]
     r.report_callback_exception=lambda kind,value,tb:errors.append(value)
@@ -23,6 +31,7 @@ def check():
     try:
         spin()
         print('screen',r.geometry(),flush=True)
+        assert a.device=='usb' and 'legacy' not in a.options and not a.can_restore
         for i in range(6):
             a.nav[i].invoke()
             spin(.05)
@@ -49,6 +58,20 @@ def check():
         a.toolbar.destroy()
         a.toolbar=None
         print('navigation, settings, mini, toolbar OK',flush=True)
+        with patch('smartnav_usb.discover',side_effect=AssertionError('unwanted USB access')):
+            a.device_box.current(list(a.options).index('pointer'))
+            a.device_box.event_generate('<<ComboboxSelected>>')
+            spin()
+            assert a.device=='pointer'
+            a.begin()
+            spin(.3)
+            assert a.source and a.frames>0 and a.control.dwell_action=='none'
+            assert a.device_box.instate(['disabled'])
+            a.stop()
+            a.toolbar.destroy()
+            a.toolbar=None
+            spin()
+        print('standalone system pointer OK',flush=True)
         if WIN:
             import tray
             import ctypes as c

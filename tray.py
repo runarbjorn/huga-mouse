@@ -44,7 +44,8 @@ U.UnregisterClassW.argtypes=[w.LPCWSTR,w.HINSTANCE]
 
 
 class Tray:
-    def __init__(self):
+    def __init__(self,can_restore=False):
+        self.can_restore=can_restore
         self.pending=deque()
         self.active=self.paused=self.ready=False
         self.taskbar=U.RegisterWindowMessageW('TaskbarCreated')
@@ -103,7 +104,8 @@ class Tray:
             item(3,tr('Center pointer'),self.active)
             item(4,tr('Mini panel'))
             U.AppendMenuW(menu,0x800,0,None)
-            item(5,tr('Back to SmartNAV'))
+            if self.can_restore:
+                item(5,tr('Back to SmartNAV'))
             item(6,tr('Quit Huga Mouse'))
             U.SetForegroundWindow(self.hwnd)
             command=U.TrackPopupMenu(menu,0x102,pos.x,pos.y,0,self.hwnd,None)

@@ -12,7 +12,7 @@ U.SetProcessDPIAware()
 K.OpenProcess.restype = w.HANDLE
 K.QueryFullProcessImageNameW.argtypes = (w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD))
 K.CloseHandle.argtypes = (w.HANDLE,)
-SN = Path(os.environ['ProgramFiles(x86)']) / "NaturalPoint/SmartNav/SmartNAV.exe"
+SN = Path(os.environ.get('ProgramFiles(x86)',os.environ['ProgramFiles'])) / "NaturalPoint/SmartNav/SmartNAV.exe"
 BRIDGE = Path(__file__).resolve().with_name("Camera.exe")
 CALLBACK = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 
@@ -61,6 +61,8 @@ def close_original():
 
 
 def restore():
+    if not SN.is_file():
+        return
     if not vendor():
         shell = c.WinDLL("shell32")
         result = shell.ShellExecuteW(None, "open", str(SN), None, str(SN.parent), 1)

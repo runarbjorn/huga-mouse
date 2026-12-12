@@ -10,6 +10,8 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog, filedialog
 import profiles
+import devices
+import smartnav_usb
 from motion import Controller, defaults, ACTIONS, KEYS
 
 WIN = os.name=='nt'
@@ -24,7 +26,11 @@ from panel import Panel, CODES, LABEL, MINT, SUB, FIELD, FG, BG, PANEL
 class App(Panel):
     def __init__(self, root, preview=False):
         self.root, self.preview = root, preview
-        root.title(tr('Huga Mouse   •   SmartNav 4'))
+        self.can_restore=WIN and platform.SN.is_file()
+        legacy=self.can_restore and platform.SN.with_name('cameradll.dll').is_file() and platform.BRIDGE.is_file()
+        self.options=devices.choices(legacy)
+        self.device=devices.preferred(legacy)
+        root.title(tr('Huga Mouse'))
         self.tray=None
         self.was_zoomed=False
         self.mouse = platform.Mouse()
@@ -51,10 +57,10 @@ class App(Panel):
         if WIN and not preview:
             try:
                 from tray import Tray
-                self.tray=Tray()
+                self.tray=Tray(self.can_restore and self.device=='legacy')
             except OSError:
                 self.tray=None
-        self.note.set(tr('Select “Take over from SmartNAV” to start tracking.') if WIN else tr('Connect your SmartNav 4 and select “Start tracking”.'))
+        self.select_device(self.device)
         root.protocol('WM_DELETE_WINDOW',self.hide if WIN and not preview else self.close)
         root.bind('<Unmap>',self.on_minimize,add=True)
         root.bind('<Configure>',self.track_state,add=True)
@@ -99,6 +105,33 @@ class App(Panel):
             self.root.state('zoomed')
         self.root.lift()
         self.root.focus_force()
+
+    def select_device(self,choice):
+        if self.source or choice not in self.options:
+            return
+        self.device=choice
+        self.last_points=self.last_display=None
+        self.control.reset()
+        if self.tray:
+            self.tray.can_restore=self.can_restore and choice=='legacy'
+        self.root.title(tr('Huga Mouse')+'   •   '+self.options[choice])
+        self.note.set({
+            'legacy':tr('Select “Take over from SmartNAV” to start tracking.'),
+            'usb':tr('Direct USB is experimental. Select Camera to import firmware or change the input.'),
+            'pointer':tr('Your device moves the pointer. Select an action on the dwell toolbar to enable automatic clicks.'),
+        }[choice])
+        self.update_runbox()
+
+    def import_firmware(self):
+        if self.source or self.device!='usb':
+            return
+        path=filedialog.askopenfilename(title=tr('Import firmware'),filetypes=[('SmartNav 4','*.fw *.dll')])
+        if path:
+            try:
+                smartnav_usb.install_firmware(path)
+                self.note.set(tr('SmartNav 4 firmware verified and saved locally.'))
+            except (ValueError,OSError) as exc:
+                self.note.set(tr('Import failed. ')+str(exc))
 
     def service_tray(self):
         if not self.tray:
@@ -182,6 +215,12 @@ class App(Panel):
             self.slider('stick',tr('Hold on button'),0,1500,' ms')
         self.help(tr('If the marker disappears, dwell clicks and dragging stop. Huga Mouse resets the reference point when tracking resumes.'))
         self.page(tr('Camera'))
+        self.section(tr('Input device'))
+        self.device_box=self.combo(self.row(),self.options,self.device,self.select_device,32)
+        self.import_button=self.button(self.row(),tr('Import firmware'),self.import_firmware)
+        self.import_button.pack(anchor='w')
+        self.run_state=None
+        self.update_runbox()
         self.section(tr('Lighting and sensitivity'))
         self.check('ir',tr('Infrared illumination'))
         self.slider('threshold',tr('Light threshold'),30,253)
@@ -216,6 +255,9 @@ class App(Panel):
 
     def change(self,key,value):
         self.cfg[key]=value
+        if self.device=='pointer' and key=='dwell':
+            with self.input_lock:
+                self.control.dwell_action='left' if value else 'none'
         if key=='classic':
             if value:
                 self.cfg.update(speed_x=min(20,self.cfg['speed_x']),speed_y=min(20,self.cfg['speed_y']),
@@ -245,6 +287,8 @@ class App(Panel):
             self.control.release()
             self.cfg = self.profiles[name]
             self.control=Controller(self.mouse,self.cfg,self.preview or self.trial)
+            if self.device=='pointer':
+                self.control.dwell_action='none'
         self.name=name
         self.profile.set(name)
         self.choose.configure(values=list(self.profiles))
@@ -275,7 +319,7 @@ class App(Panel):
 
     def xml(self):
         path=filedialog.askopenfilename(filetypes=[('SmartNAV','*.xml')],
-            initialdir=str(platform.SN.parent/'Profiles') if WIN else None)
+            initialdir=str(platform.SN.parent/'Profiles') if self.can_restore else None)
         if path:
             try:
                 self.new(profiles.import_xml(path))
@@ -283,6 +327,8 @@ class App(Panel):
                 self.note.set(tr('Import failed. ')+str(err))
 
     def toggle(self,key):
+        if self.device=='pointer' and key!='pause':
+            return
         if self.source and not self.preview and not self.trial:
             with self.input_lock:
                 if key=='center':
@@ -379,17 +425,17 @@ class App(Panel):
             self.end_target()
 
     def begin(self,trial=False):
-        if self.preview or self.source:
+        if self.preview or self.source or (trial and self.device=='pointer'):
             return
         self.info.set(tr('Connecting…'))
         self.root.update_idletasks()
         try:
-            if WIN:
+            if self.device=='legacy':
                 subprocess.run([str(platform.BRIDGE),'--check'],check=True,timeout=5,creationflags=subprocess.CREATE_NO_WINDOW)
                 if platform.vendor():
                     self.return_to_vendor=True
                     platform.close_original()
-            self.source=platform.Source()
+            self.source=devices.open_source(self.device,platform)
             self.camera_settings()
             self.trial=trial
             self.count=self.detected=self.moves=0
@@ -399,7 +445,9 @@ class App(Panel):
             self.last_data=self.epoch=self.sample=time.monotonic()
             self.frames=self.fps=0
             self.seen=False
-            if self.cfg['dwell'] and not trial:
+            if self.device=='pointer':
+                self.control.dwell_action='none'
+            if (self.cfg['dwell'] or self.device=='pointer') and not trial:
                 self.bar()
             self.note.set(tr('Minimize or close to hide the window in the system tray. Tracking stays on.') if self.tray and self.tray.ready else tr('Tracking stays on when you minimize the window.'))
             def read(source,events):
@@ -444,6 +492,8 @@ class App(Panel):
         self.info.set(tr('Disconnected'))
         self.note.set(str(reason))
         self.dots=[]
+        if self.root.state() in ('withdrawn','iconic'):
+            self.show()
 
     def error(self,exc,value,tb):
         import traceback
@@ -486,7 +536,7 @@ class App(Panel):
                     if not self.trial and now-self.key_time>.012:
                         if hasattr(self.mouse,'poll'):
                             self.mouse.poll()
-                        c.keys(now)
+                        c.keys(now,pointer_only=self.device=='pointer')
                         self.key_time=now
                     self.last_data=stamp
                     self.frames+=1
@@ -496,7 +546,9 @@ class App(Panel):
                         previous=buttons
                     if not self.target:
                         previous=None
-                    if self.trial:
+                    if self.device=='pointer':
+                        c.observe_pointer(stamp)
+                    elif self.trial:
                         self.count+=1
                         self.detected+=bool(self.dots)
                         old=self.mouse.pos()
@@ -550,7 +602,7 @@ class App(Panel):
                 self.fps=round(self.frames/max(.001,now-getattr(self,'sample',self.epoch)))
                 self.frames=0
                 self.sample=now
-            status=(tr('Paused') if c.paused else tr('Scroll') if c.scroll else tr('Precision') if c.precision else
+            status=(tr('Paused') if c.paused else tr('Active') if self.device=='pointer' else tr('Scroll') if c.scroll else tr('Precision') if c.precision else
                           tr('Tracking') if c.raw else tr('Searching') if not self.dots else tr('Waiting'))
             if self.info.get()!=status:
                 self.info.set(status)
@@ -595,6 +647,8 @@ class App(Panel):
             self.last_display=state
             self.live.configure(fg=MINT if self.source and c.raw else SUB)
             self.status.set((tr('%d fps    ·    %d %s')%(self.fps,len(self.dots),tr('dot') if len(self.dots)==1 else tr('dots'))) if self.source else 'USB    ·    SmartNav 4')
+            if self.device=='pointer':
+                self.status.set(tr('Dwell clicks only'))
         points=(bool(self.source),self.dots,self.cfg['min_area'],self.cfg['max_area'])
         if points==getattr(self,'last_points',None):
             return
@@ -607,7 +661,7 @@ class App(Panel):
             kind='point' if self.cfg['min_area']<=a<=self.cfg['max_area'] else 'reject'
             v.create_image(px,py,image=self.art[kind],tags='live')
         if not self.dots:
-            v.create_text(w/2,h/2,text=tr('Finding marker…') if self.source else tr('Camera idle'),
+            v.create_text(w/2,h/2,text=tr('System pointer') if self.device=='pointer' else tr('Finding marker…') if self.source else tr('Camera idle'),
                           fill=FG,font=self.face(14,True),tags='live')
 
     def close(self,restore=False):

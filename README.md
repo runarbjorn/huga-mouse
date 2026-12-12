@@ -1,62 +1,100 @@
 # Huga Mouse
 
-**Control your pointer with head movement using a NaturalPoint SmartNav 4.** Wear a reflective dot, move your head to point, and click with a connected switch or by holding the pointer still.
+**Use head movement to point and switches or dwell time to click.** Huga Mouse (Icelandic *HugaMús*) is an independent desktop application for Windows and Linux/Xorg. Its name comes from *Hugi* and the Icelandic word *mús* (mouse).
 
-Huga Mouse is an independent desktop app for people who want to keep using their SmartNav hardware. Its Icelandic name, **HugaMús**, comes from the name *Hugi* and the word *mús* (mouse).
+[Choose an input](#choose-an-input) · [Windows](#windows) · [Linux](#linux) · [Controls](#controls) · [Hardware notes](docs/hardware.md)
 
-[Windows setup](#windows) · [Linux setup](#linux) · [Controls](#controls) · [Testing](#testing) · [Icelandic interface](#language)
+![Huga Mouse with linked horizontal and vertical speed controls, smoothing, a marker display and shortcuts](docs/movement.png)
 
-![Huga Mouse movement controls, with linked horizontal and vertical speed, smoothing, a marker display and quick controls](docs/movement.png)
+*Windows control panel with simulated marker data in the optional SmartNAV compatibility mode.*
 
-*Windows control panel with a demonstration profile and simulated marker data.*
+## Choose an input
 
-## Compatibility
+**You can use Huga Mouse without installing the SmartNAV application on Windows or Linux.** Open **Camera → Input device** before starting. The available features depend on what the device reports.
 
-| Platform | Status | Requirements |
+| Input | What it does | Status |
 | --- | --- | --- |
-| Windows 11 | Head tracking and left and right switch clicks tested on a physical SmartNav 4 | Installed SmartNAV 3.3.0039.0 camera library and NaturalPoint USB driver |
-| Linux on Xorg | Experimental. The control panel and pointer movement have been tested on a virtual X display. Physical USB tracking still needs verification. | Python 3.10+, Tk, PyUSB, libusb, XTest and a matching firmware image from your own installation |
-| Wayland | Unsupported | Use an Xorg session |
+| **Direct USB · SmartNav 4** | Huga Mouse reads the camera and its two switch inputs through its own user-space USB driver. | Experimental on both platforms. USB descriptors checked against a physical camera. Initialization and frame processing tested with a simulated device. Live streaming needs hardware verification. |
+| **System pointer · dwell clicks** | Adds optional dwell clicks to a mouse that already moves the desktop pointer, including the type of USB mouse emulated by HeadMouse Nano. | No camera, firmware or special driver required by Huga Mouse. HeadMouse Nano hardware has not been tested. |
+| **SmartNAV compatibility** | Uses the installed camera library and existing NaturalPoint USB driver. Available on Windows with the matching installation and bridge. | The original Windows path used for physical SmartNav 4 tracking and switch tests. |
 
-The supported USB device is **131d:0106**. The app does not bundle NaturalPoint software, drivers or firmware.
+Direct USB supports **SmartNav 4 (131d:0106)**. The camera needs its own firmware data. The application, the USB driver and the firmware are separate components. No NaturalPoint files are included in this repository.
+
+A standard USB mouse reports pointer movement that the device has already processed. In system pointer mode Huga Mouse observes the desktop pointer for dwell clicks. It does not apply a second motion filter, move the pointer, intercept physical switches or distinguish one HID mouse from another. Camera settings and speed sliders apply to tracking inputs only.
+
+TrackIR 5 and ordinary webcams require different capture and tracking code. They are not supported by the SmartNav 4 driver. Wayland is also unsupported.
 
 ## Windows
 
-Keep your current mouse or another input method available for the first test. Save any unsaved SmartNAV settings before switching. Huga Mouse asks SmartNAV to exit and can stop it if it does not respond within 1.4 seconds.
+Use a regular Python 3.10 or newer installation with Tk from [python.org](https://www.python.org/downloads/windows/). [Download the source](https://github.com/runarbjorn/huga-mouse/archive/refs/heads/main.zip), extract it and open PowerShell in the project directory.
 
-1. Keep the original SmartNAV installation in its default location. Install Python 3.10 or newer from [python.org](https://www.python.org/downloads/windows/) with Tk and the Windows registry entries enabled.
-2. [Download the source](https://github.com/runarbjorn/huga-mouse/archive/refs/heads/main.zip) and extract it, or clone this repository.
-3. From PowerShell in the extracted directory, build the two local executables. The script uses the .NET Framework C# compiler, checks the camera library and runs the test suite.
+### System pointer
+
+Run `python hugamus.py`, open **Camera → Input device**, choose **System pointer · dwell clicks**, then select **Start dwell controls**. The toolbar starts with automatic clicks off. Select an action to enable it. No SmartNAV installation or USB packages are needed for this mode.
+
+### Direct USB for SmartNav 4
+
+This path uses the Windows **WinUSB** device driver and libusb. The application never changes the device driver. If the camera currently uses NaturalPoint's `npusbio`, a successful detection does not mean WinUSB can open it. Changing that binding can disable your existing SmartNAV setup. Keep another way to control the computer and use a separate test system for initial trials. See [Windows USB requirements and recovery](docs/hardware.md#windows-usb-binding).
+
+1. Prepare the Python environment and install the USB packages.
 
 ```powershell
-.\build.ps1
-.\HugaMouse.exe
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-usb.txt
+.\.venv\Scripts\python.exe hugamus.py
 ```
 
-4. Wear your reflective dot and select **Test movement · 20 s**. The test disables clicks. Watch for a green dot in the camera panel. If SmartNAV was running, it resumes at the end of the trial.
-5. Open **Clicks** and select **Test clicks on a blue screen · 25 s** to check your switches. Press Esc to finish early.
-6. Choose **Take over from SmartNAV** for everyday use. If no usable marker appears within 18 seconds during a normal handoff, the app attempts to restore SmartNAV.
+2. In **Camera**, choose **Direct USB · SmartNav 4** and use **Import firmware** to select your own `sn4.fw`. You can also supply a matching `cameradll.dll` as a data file. Huga Mouse reads the firmware bytes and verifies their hash. This route does not load the DLL as executable code.
+3. With a test camera already bound to WinUSB, follow the [first camera test](#first-camera-test). The firmware stays in your local user directory.
 
-**Minimize and X hide the window in the Windows system tray.** Tracking continues. Click the green pointer icon by the clock or open `HugaMouse.exe` again. Right-click the icon for quick controls. **Back to SmartNAV** closes Huga Mouse and starts SmartNAV. **Quit Huga Mouse** also restores SmartNAV if it was running when Huga Mouse took over.
+### Optional launcher and compatibility mode
 
-The Windows bridge validates a specific 32-bit camera library before opening the device. An unknown version stops the handoff. Keep the version check in place. See [hardware and implementation notes](docs/hardware.md).
+Run `.\build.ps1` to build `HugaMouse.exe` and the optional `Camera.exe` bridge with the .NET Framework C# compiler. This build runs the unit tests without requiring SmartNAV. The launcher prefers the project's `.venv` when present. Running the Python interface directly does not require a build for Direct USB or system pointer mode.
+
+If you already use SmartNAV and want to keep your current setup, leave the original driver and camera library in place. Run `.\build.ps1 -CheckSmartNav` to verify the supported library. When the original application, library and bridge are present, Huga Mouse defaults to compatibility mode unless it detects WinUSB. You can choose a different input before starting.
+
+Save your SmartNAV settings first. In compatibility mode **Take over from SmartNAV** asks SmartNAV to close and can stop it after 1.4 seconds. If Huga Mouse took over from SmartNAV and sees no usable marker in the first 18 seconds, it attempts to restore SmartNAV. Direct USB does not stop SmartNAV for you.
+
+**Minimize and X hide the window in the Windows system tray.** Click the green pointer icon by the clock or open `HugaMouse.exe` again. Right-click for quick controls. **Quit Huga Mouse** restores SmartNAV if the app took over from it. **Back to SmartNAV** is available in compatibility mode.
 
 ## Linux
 
-The Linux backend talks directly to the camera over USB. Run the app under your regular desktop account in an Xorg session. Keep a second input method available while testing.
+**No Windows software, Wine or SmartNAV installation is required.** Use an Xorg desktop session. The desktop backend uses XTest. The optional SmartNav 4 driver uses the Linux USB stack through PyUSB and libusb.
 
-On Ubuntu or Debian, extract the source, open the project directory and supply the matching firmware from your own SmartNAV installation. The helper checks the SHA-256 digest and writes a local file. Keep both the DLL and firmware out of Git.
+On Ubuntu or Debian, open the extracted project directory and run the installer as your regular user.
 
 ```sh
-python3 smartnav_usb.py /path/to/your/cameradll.dll sn4.fw
 sh install-linux.sh
 ```
 
-The installer uses `sudo` for package installation and a udev rule limited to this USB device. It places the application in the current user's data directory, copies the firmware to the user's configuration directory and creates a **Huga Mouse** desktop entry. Start the app from the applications menu and try the movement test first. If the camera is unavailable, reconnect it after installing the rule.
+The installer uses sudo for system packages and a udev rule limited to USB ID `131d:0106`. It installs the app for the current user. Launch **Huga Mouse** from the applications menu. Choose **System pointer** for dwell clicks with an existing mouse. For SmartNav 4, select **Camera → Import firmware** and choose your own `sn4.fw`.
+
+If you already have that file, you can import it during installation instead.
+
+```sh
+sh install-linux.sh /path/to/sn4.fw
+```
+
+A matching camera DLL from your own files can also be used as a one-time data source. Neither a Windows runtime nor a DLL is needed to run the Linux driver. Reconnect the camera if the new USB permissions have not taken effect. The installer does not download firmware.
+
+## First camera test
+
+Keep a backup input device available. For Direct USB, close any other program using the test camera. Run these optional checks from the project directory using the Python interpreter with the USB packages installed.
+
+```sh
+python3 smartnav_usb.py --check
+python3 smartnav_usb.py --sample
+```
+
+On Windows use `.\.venv\Scripts\python.exe` instead of `python3`. The first command checks USB descriptors and the local firmware without claiming the device. On Windows it also reports an incompatible driver binding if detected. The second opens the camera exclusively and counts frames, visible dots and switch transitions for five seconds. It does not move the pointer or send clicks.
+
+1. Wear your reflective dot and choose **Test movement · 20 s**. This test disables clicks. Check that the pointer follows you and that you can hold it on a small target.
+2. Open **Clicks** and select **Test clicks on a blue screen · 25 s**. Press Esc to finish early.
+3. Select **Start tracking** or **Take over from SmartNAV** for normal use.
 
 ## Controls
 
-| Action | Default control |
+| Action | Default camera control |
 | --- | --- |
 | Pause or resume | F9 |
 | Center the pointer | F12 |
@@ -65,31 +103,30 @@ The installer uses `sudo` for package installation and a udev rule limited to th
 | Left click | Switch 2 |
 | Right click | Switch 1 |
 
-On first launch, Windows imports available settings from the installed SmartNAV `Default.xml`. Your switch assignments and shortcuts may differ. Global keys can also reach other applications.
+On first launch Windows can import the installed `Default.xml` if available. Your switch assignments and shortcuts may differ. Global keys can also reach other applications.
 
-- **Movement** lets you link the two axes or tune them separately. For a starting point, enable **Use SmartNAV 3.3 movement**, set both speeds to **11** and smoothing to **120**. Display size and operating system mouse acceleration affect the result.
-- **Clicks** lets you assign the two switches. For hands-free clicks, open the **Dwell toolbar** and select an action. To drag, dwell on the item, move to the destination and dwell again. Select **Off** to stop dwell clicks.
-- **Camera** shows detected dots. Green means the dot is within the configured size limits. Lower the light threshold if the marker is difficult to detect.
+- **Movement** lets you link both axes or tune them separately. Start with **Use SmartNAV 3.3 movement**, speed **11** and smoothing **120**. This filter is implemented in Huga Mouse and works independently of the SmartNAV software.
+- **Dwell toolbar** lets you select a click action. To drag, dwell on the item and then dwell at the destination. Select **Off** to stop dwell clicks.
+- **Camera** shows detected dots. Green means the dot is within the size limits. Lower the light threshold if the marker is difficult to detect.
 - **Save** keeps your profile for next time. Use **Settings** to create a profile or import a SmartNAV XML file.
 
-## Language
+## Language and startup options
 
-English is the default. To use the Icelandic interface, quit any running instance first and start it with `HUGAMOUSE_LANG=is`.
+English is the default. To use the Icelandic interface, set `HUGAMOUSE_LANG=is` before starting. The optional `HUGAMOUSE_INPUT` environment variable selects the initial input. Valid values are `usb`, `pointer` and, where available, `legacy`. Quit any running instance before changing startup options.
 
 ```powershell
 $env:HUGAMOUSE_LANG = 'is'
-.\HugaMouse.exe
+$env:HUGAMOUSE_INPUT = 'pointer'
+python hugamus.py
 ```
 
 ```sh
-HUGAMOUSE_LANG=is python3 hugamus.py
+HUGAMOUSE_LANG=is HUGAMOUSE_INPUT=usb python3 hugamus.py
 ```
 
-## Local data
+## Local data and tests
 
-Profiles and the latest diagnostic summaries live in `%LOCALAPPDATA%\HugaMus` on Windows or `$XDG_CONFIG_HOME/hugamus` on Linux, which defaults to `~/.config/hugamus`. The click test records button names and relative timestamps. The app processes marker coordinates locally. It does not save camera photos or typed text. The optional typing pause checks whether supported keys are down.
-
-## Testing
+Profiles, firmware and diagnostic summaries stay in `%LOCALAPPDATA%\HugaMus` on Windows or `$XDG_CONFIG_HOME/hugamus` on Linux (default `~/.config/hugamus`). The click test records button names and relative timestamps. Camera photos and typed text are not saved. The optional typing pause checks whether supported keys are down.
 
 Run the unit tests with Python and Tk installed. The panel check needs an interactive desktop. Neither command opens the camera.
 
@@ -98,8 +135,8 @@ python -B -m unittest
 python -B check_panel.py
 ```
 
-The separate Windows tools `probe.py` and `check_minimize.py --desktop` temporarily take over the device or move the system pointer. Read the [test notes](docs/hardware.md) before using them. Runtime artwork is included in `controls.zip`. Only rebuilding the artwork with `make_skin.py` requires Pillow.
+The compatibility diagnostics `probe.py` and `check_minimize.py --desktop` can stop SmartNAV or move the actual pointer. Read the [test notes](docs/hardware.md) first. Runtime artwork is included in `controls.zip`. Only rebuilding the artwork with `make_skin.py` requires Pillow.
 
 ## Credits
 
-Huga Mouse is independent of NaturalPoint. The Linux USB backend draws on [Linuxtrack](https://github.com/uglyDwarf/linuxtrack/tree/205f8d65107059061645f9c1a3c7a2c5828383d5/src). Its original [MIT notice](LICENSE-linuxtrack) is included. Please leave personal profiles, logs, camera libraries and device firmware out of issues and patches.
+Huga Mouse is independent of NaturalPoint. The cross-platform USB driver draws on [Linuxtrack](https://github.com/uglyDwarf/linuxtrack/tree/205f8d65107059061645f9c1a3c7a2c5828383d5/src). Its [MIT notice](LICENSE-linuxtrack) is included. Please keep personal profiles, logs, camera libraries and firmware out of issues and patches.

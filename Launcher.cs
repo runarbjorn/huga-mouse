@@ -60,7 +60,9 @@ static class Launcher {
                             args.Length>0 && args[0]=="--click-test" ? " --click-test" :
                             args.Length>0 && args[0]=="--trial" ? " --trial" :
                             args.Length>0 && args[0]=="--start" ? " --start" : "";
-                var start=new ProcessStartInfo(Python(),"-B -E -s \""+Path.Combine(dir,"hugamus.py")+"\""+mode);
+                string localPython=Path.Combine(dir,@".venv\Scripts\pythonw.exe");
+                var start=new ProcessStartInfo(File.Exists(localPython) ? localPython : Python(),
+                    "-B -E \""+Path.Combine(dir,"hugamus.py")+"\""+mode);
                 start.WorkingDirectory=dir;
                 start.UseShellExecute=false;
                 using(var app=Process.Start(start)){

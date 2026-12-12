@@ -70,10 +70,10 @@ def read():
             return obj['current'], profiles
     except (OSError,ValueError,KeyError,TypeError,AttributeError):
         pass
-    initial = defaults()
+    initial = dict(defaults(),classic=True)
     if os.name=='nt':
         try:
-            initial = import_xml(Path(os.environ['ProgramFiles(x86)'])/'NaturalPoint/SmartNav/Profiles/Default.xml')
+            initial = import_xml(Path(os.environ.get('ProgramFiles(x86)',os.environ['ProgramFiles']))/'NaturalPoint/SmartNav/Profiles/Default.xml')
         except (OSError,ET.ParseError,ValueError):
             pass
     return tr('My mouse'), {tr('My mouse'):initial}

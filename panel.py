@@ -145,10 +145,8 @@ class Panel:
         for name,key,fn in [(tr('Dwell toolbar'),'bar',self.bar),(tr('Mini panel'),'mini',self.mini)]:
             self.button(footer,name,fn,key,'Nav.TButton').pack(fill='x',padx=u(12))
         tk.Frame(footer,bg=LINE,height=1).pack(fill='x',padx=u(21),pady=u(9))
-        if WIN:
-            self.button(footer,tr('Back to SmartNAV'),lambda:self.close(True),'back','Nav.TButton').pack(fill='x',padx=u(12))
-        else:
-            self.button(footer,tr('Quit Huga Mouse'),self.close,'exit','Nav.TButton').pack(fill='x',padx=u(12))
+        self.exit_button=self.button(footer,tr('Quit Huga Mouse'),self.close,'exit','Nav.TButton')
+        self.exit_button.pack(fill='x',padx=u(12))
         wave=tk.Frame(side,bg=SIDE)
         wave.pack(fill='both',expand=True)
         self.text(wave,'',bg=SIDE,image=self.art['wave']).place(relx=.5,rely=.5,anchor='center')
@@ -202,7 +200,8 @@ class Panel:
         camera=self.card(self.right,16)
         row=ttk.Frame(camera)
         row.pack(fill='x',pady=(0,u(13)))
-        self.text(row,'  SmartNav 4',16,True,image=self.art['radiomint'],compound='left').pack(side='left')
+        self.device_title=self.text(row,'  SmartNav 4',16,True,image=self.art['radiomint'],compound='left')
+        self.device_title.pack(side='left')
         self.live=self.text(row,'',12,True,MINT,textvariable=self.info)
         self.live.pack(side='right')
         self.view=tk.Canvas(camera,width=u(244),height=u(183),bg='#101d2f',highlightthickness=0)
@@ -224,7 +223,7 @@ class Panel:
             self.badges[k]=badge
         self.runbox=tk.Frame(self.right,bg=BG)
         self.runbox.pack(fill='x')
-        self.start=self.button(self.runbox,tr('Take over from SmartNAV') if WIN else tr('Start tracking'),
+        self.start=self.button(self.runbox,tr('Start tracking'),
                                self.begin,'play','Save.TButton','dark')
         self.try_button=self.button(self.runbox,tr('Test movement · 20 s'),lambda:self.begin(True),style='Base.TButton')
         self.hide_button=self.button(self.runbox,tr('Hide in system tray') if WIN else tr('Minimize window'),
@@ -234,16 +233,32 @@ class Panel:
 
     def update_runbox(self):
         running=bool(self.source)
-        if running==self.run_state:
+        state=running,self.device
+        if state==self.run_state:
             return
-        self.run_state=running
+        self.run_state=state
+        pointer=self.device=='pointer'
+        legacy=self.device=='legacy'
+        for key in ('center','precision','scroll'):
+            self.mode_buttons[key].state(['disabled'] if pointer else ['!disabled'])
+        self.device_title.configure(text='  '+(tr('Pointer') if pointer else 'SmartNav 4'))
+        text=tr('Start dwell controls') if pointer else tr('Take over from SmartNAV') if legacy else tr('Start tracking')
+        self.start.configure(text='   '+text)
+        back=legacy and self.can_restore
+        self.exit_button.configure(text='   '+(tr('Back to SmartNAV') if back else tr('Quit Huga Mouse')),
+                                   image=self.art['backlight' if back else 'exitlight'],
+                                   command=lambda:self.close(back))
+        if hasattr(self,'device_box'):
+            self.device_box.configure(state='disabled' if running else 'readonly')
+            self.import_button.state(['disabled'] if running or self.device!='usb' else ['!disabled'])
         for widget in (self.start,self.try_button,self.hide_button):
             widget.pack_forget()
         if running:
             self.hide_button.pack(fill='x')
         else:
             self.start.pack(fill='x')
-            self.try_button.pack(fill='x',pady=(self.px(7),0))
+            if not pointer:
+                self.try_button.pack(fill='x',pady=(self.px(7),0))
 
     def page(self,name):
         self.page_frame=ttk.Frame(self.tabs,style='Body.TFrame')

@@ -100,6 +100,7 @@ class Tests(unittest.TestCase):
         from hugamus import App
         app=App.__new__(App)
         app.mouse=self.m
+        app.device='usb'
         app.control=self.c
         app.input_lock=threading.RLock()
         app.last_data=app.epoch=time.monotonic()

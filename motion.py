@@ -163,12 +163,12 @@ class Controller:
                 if self.cfg['assist']:
                     self.freeze = t+.18
 
-    def keys(self, t):
+    def keys(self, t, pointer_only=False):
         c = self.cfg
         state = [bool(k and self.mouse.key(k)) for k in c['hotkeys']]
         if self.previous_keys is not None:
             for i, (old, down) in enumerate(zip(self.previous_keys, state)):
-                if old != down:
+                if old != down and (not pointer_only or KEYS[i]=='pause'):
                     self.action(KEYS[i], down, t, 'key%d'%i, c['sticky'][i])
         self.previous_keys = state
         if c['typing'] and any(self.mouse.key(k) for k in (*range(48,58), *range(65,91), 32, 8)):
@@ -203,6 +203,14 @@ class Controller:
                     self.dwell_action = 'left'
                 if c['sound'] and hasattr(self.mouse, 'beep'):
                     self.mouse.beep()
+
+    def observe_pointer(self,t):
+        """A HID mouse already controls the cursor. Only run opt-in dwell actions."""
+        if self.test or self.paused or t<self.block:
+            self.anchor=None
+            self.progress=0
+            return
+        self.dwell(self.mouse.pos(),t)
 
     def update(self, t, switches, blobs):
         c, m = self.cfg, self.mouse

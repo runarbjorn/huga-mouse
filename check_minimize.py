@@ -71,6 +71,7 @@ def check():
     with patch.object(platform,'vendor',return_value=[]),patch.object(platform,'Source',Camera),\
          patch.object(platform,'Mouse',return_value=mouse),patch('hugamus.subprocess.run'):
         app=App(root)
+        app.device='legacy'
         app.cfg=dict(defaults(),classic=True)
         root.geometry('+120+100')
         root.update()

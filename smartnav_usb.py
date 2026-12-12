@@ -5,11 +5,110 @@ from functools import reduce
 from operator import xor
 from pathlib import Path
 import os
+import threading
+import argparse
+import tempfile
+from contextlib import suppress
 import struct
 import time
 
 FIRMWARE = '8add157e4080541586ed7099da23cbcf53ab0946ed323693514bf5a9ef750439'
-CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home()/'.config'))/'hugamus'
+WINDOWS = os.name == 'nt'
+CONFIG = (Path(os.environ['LOCALAPPDATA'])/'HugaMus' if WINDOWS else
+          Path(os.environ.get('XDG_CONFIG_HOME', Path.home()/'.config'))/'hugamus')
+VENDOR, PRODUCT = 0x131d, 0x0106
+COMMAND, STATUS, VIDEO = 0x02, 0x84, 0x86
+INTERFACE = 0
+
+
+def windows_binding():
+    """Read the driver service for a present camera, never change its binding."""
+    if not WINDOWS:
+        return None
+    import ctypes as c
+    import winreg
+    parent = r'USB\VID_131D&PID_0106'
+    locate=c.WinDLL('cfgmgr32').CM_Locate_DevNodeW
+    locate.argtypes=[c.POINTER(c.c_uint32),c.c_wchar_p,c.c_uint32]
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            'SYSTEM\\CurrentControlSet\\Enum\\'+parent) as root:
+            for index in range(winreg.QueryInfoKey(root)[0]):
+                name=winreg.EnumKey(root,index)
+                node=c.c_uint32()
+                if locate(c.byref(node),parent+'\\'+name,0)==0:
+                    with winreg.OpenKey(root,name) as instance:
+                        return winreg.QueryValueEx(instance,'Service')[0].lower()
+    except OSError:
+        return None
+    return None
+
+
+def require_compatible_binding():
+    binding=windows_binding()
+    if binding and binding!='winusb':
+        raise RuntimeError(tr('Windows is using %s. Direct USB requires WinUSB. No driver was changed.')%binding)
+
+
+def install_firmware(path, destination=None):
+    """Import private firmware as data only. Never load an input DLL as code."""
+    data = firmware(path)
+    dest = Path(destination) if destination else CONFIG/'sn4.fw'
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        if dest.read_bytes() == data:
+            return dest
+        raise FileExistsError(tr('A different file already exists at the firmware destination.'))
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=dest.parent,delete=False) as f:
+            temp = Path(f.name)
+            f.write(data)
+        firmware(temp)
+        os.link(temp,dest)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+    return dest
+
+
+def discover():
+    """Read standard descriptors only. No interface claim, reset or vendor commands."""
+    try:
+        import usb.core
+        import usb.util
+        options = dict(idVendor=VENDOR,idProduct=PRODUCT,find_all=True)
+        if WINDOWS:
+            import libusb_package
+            backend = libusb_package.get_libusb1_backend()
+            if not backend:
+                raise RuntimeError(tr('The libusb backend is unavailable.'))
+            options['backend'] = backend
+    except ImportError as e:
+        raise RuntimeError(tr('USB packages missing. See the Direct USB setup guide.')) from e
+    devices = list(usb.core.find(**options))
+    if not devices:
+        raise RuntimeError(tr('SmartNav 4 not found on USB'))
+    if len(devices)!=1:
+        raise RuntimeError(tr('Connect just one SmartNav 4 for direct USB.'))
+    dev=devices[0]
+    validate_device(dev)
+    return usb,dev
+
+
+def validate_device(dev):
+    if (dev.idVendor,dev.idProduct)!=(VENDOR,PRODUCT):
+        raise ValueError(tr('Unexpected USB device.'))
+    for config in dev:
+        if config.bConfigurationValue!=1:
+            continue
+        for interface in config:
+            if interface.bInterfaceNumber!=INTERFACE or interface.bAlternateSetting!=0:
+                continue
+            bulk={ep.bEndpointAddress for ep in interface if (ep.bmAttributes&3)==2}
+            if {COMMAND,STATUS,VIDEO} <= bulk:
+                return
+    raise ValueError(tr('Unsupported SmartNav USB interface or endpoints.'))
 
 
 def firmware(path):
@@ -68,32 +167,39 @@ def decode(data):
 
 class Source:
     def __init__(self):
-        import usb.core
-        import usb.util
-        self.usb = usb
+        try:
+            fw = firmware(CONFIG/'sn4.fw')
+        except FileNotFoundError as e:
+            raise RuntimeError(tr('Import sn4.fw in the Camera panel before starting Direct USB.')) from e
+        require_compatible_binding()
+        self.usb,self.dev = discover()
+        self.io_lock = threading.Lock()
         self.closed = False
         self.ir, self.level = True,100
-        fw = firmware(CONFIG/'sn4.fw')
-        self.dev = usb.core.find(idVendor=0x131d,idProduct=0x0106)
-        if not self.dev:
-            raise RuntimeError(tr('SmartNav 4 not found on USB'))
-        usb.util.claim_interface(self.dev,0)
+        try:
+            self.usb.util.claim_interface(self.dev,INTERFACE)
+        except (OSError,NotImplementedError) as e:
+            self.usb.util.dispose_resources(self.dev)
+            msg = (tr('Cannot open SmartNav 4. Direct USB needs WinUSB and exclusive access.')
+                   if WINDOWS else tr('Cannot open SmartNav 4. Check USB permissions and close other camera apps.'))
+            raise RuntimeError(msg) from e
         try:
             self.start(fw)
         except Exception:
-            self.close()
+            with suppress(Exception):
+                self.close()
             raise
 
     def send(self, *payload):
-        if self.dev.write(2,bytes(payload),timeout=500) != len(payload):
+        if self.dev.write(COMMAND,bytes(payload),timeout=500) != len(payload):
             raise IOError(tr('Incomplete USB transfer'))
 
     def request(self, code, tag):
         for _ in range(8):
             self.send(code)
             try:
-                reply = self.dev.read(0x84,512,timeout=250)
-                if len(reply)>=7 and reply[1]==tag:
+                reply = self.dev.read(STATUS,512,timeout=250)
+                if len(reply)>=7 and reply[1]==tag and (tag!=0x20 or reply[0]==7):
                     return reply
             except self.usb.core.USBTimeoutError:
                 pass
@@ -109,7 +215,7 @@ class Source:
         self.stop_video()
         for _ in range(16):
             try:
-                self.dev.read(0x84,512,timeout=100)
+                self.dev.read(STATUS,512,timeout=100)
             except self.usb.core.USBTimeoutError:
                 break
         self.request(0x17,0x40)
@@ -149,35 +255,88 @@ class Source:
         else:
             self.level = max(30,min(253,int(msg)))
 
-    def frames(self):
+    def frames(self,deadline=None):
         previous = None
-        while not self.closed:
-            current = self.ir, self.level
-            if previous != current:
-                self.send(0x10,0x80 if self.ir else 0,0x80)
-                self.send(0x15,self.level,1,0)
-                previous = current
+        while not self.closed and (deadline is None or time.monotonic()<deadline):
+            with self.io_lock:
+                if self.closed:
+                    return
+                current = self.ir, self.level
+                if previous != current:
+                    self.send(0x10,0x80 if current[0] else 0,0x80)
+                    self.send(0x15,current[1],1,0)
+                    previous = current
+                try:
+                    data = self.dev.read(VIDEO,16384,timeout=150)
+                except self.usb.core.USBTimeoutError:
+                    continue
             try:
-                data = self.dev.read(0x86,16384,timeout=150)
-            except self.usb.core.USBTimeoutError:
-                continue
-            try:
-                yield decode(bytes(data))
+                frame=decode(bytes(data))
             except ValueError:
                 continue
+            if not self.closed:
+                yield frame
 
     def close(self):
+        if self.closed:
+            return
         self.closed = True
-        try:
-            self.stop_video()
-        finally:
-            self.usb.util.dispose_resources(self.dev)
+        with self.io_lock:
+            try:
+                with suppress(OSError):
+                    self.stop_video()
+            finally:
+                try:
+                    self.usb.util.release_interface(self.dev,INTERFACE)
+                finally:
+                    self.usb.util.dispose_resources(self.dev)
+
+
+def sample(seconds=5):
+    """Exercise the camera without importing the desktop or injecting pointer events."""
+    camera=Source()
+    count=seen=changes=0
+    last=None
+    try:
+        for state,points in camera.frames(time.monotonic()+seconds):
+            count+=1
+            seen+=bool(points)
+            changes+=last is not None and state!=last
+            last=state
+    finally:
+        camera.close()
+    print(f'Valid frames: {count}. Frames with dots: {seen}. Switch transitions: {changes}.')
+    if not count:
+        raise RuntimeError('No valid frames received.')
+
+
+def main():
+    parser=argparse.ArgumentParser(description='Huga Mouse SmartNav 4 USB driver')
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--check',action='store_true',help='Read USB descriptors and verify local firmware without claiming the device')
+    mode.add_argument('--sample',action='store_true',help='Open the camera exclusively for five seconds without controlling the pointer')
+    parser.add_argument('source',nargs='?',help='Your sn4.fw or matching cameradll.dll')
+    parser.add_argument('destination',nargs='?',help='Optional output filename')
+    args=parser.parse_args()
+    try:
+        if (args.check or args.sample) and args.source:
+            parser.error('Use a separate command to import firmware.')
+        if args.sample:
+            sample()
+        elif args.check:
+            usb,device=discover()
+            usb.util.dispose_resources(device)
+            print('SmartNav 4 131d:0106: matching interface and bulk endpoints. Streaming not tested.')
+            firmware(CONFIG/'sn4.fw')
+            print('Local sn4.fw matches the supported SHA-256 digest.')
+            require_compatible_binding()
+        elif args.source:
+            print('Firmware verified:',install_firmware(args.source,args.destination))
+        else:
+            parser.print_help()
+    except (OSError,RuntimeError,ValueError,NotImplementedError) as exc:
+        parser.exit(1,str(exc)+'\n')
 
 
 if __name__ == '__main__':
-    import sys
-    data = firmware(sys.argv[1])
-    dest = Path(sys.argv[2]) if len(sys.argv)>2 else CONFIG/'sn4.fw'
-    dest.parent.mkdir(parents=True,exist_ok=True)
-    dest.write_bytes(data)
-    print(dest, hashlib.sha256(firmware(dest)).hexdigest())
+    main()

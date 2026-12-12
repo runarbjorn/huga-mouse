@@ -1,6 +1,34 @@
 # Hardware and implementation notes
 
-## Windows camera bridge
+## Direct USB
+
+The user-space SmartNav 4 driver runs on Windows and Linux. [Device selection](../devices.py) separates the camera transport from desktop pointer output. The driver uses PyUSB and libusb. The desktop uses Windows input APIs or XTest on Xorg.
+
+The driver checks USB ID `131d:0106`, configuration 1, interface 0 and the three bulk endpoints it uses before sending initialization commands. The expected endpoints are 0x02 for commands, 0x84 for replies and 0x86 for video. No device is selected if more than one SmartNav 4 is detected. Other cameras need their own transport implementation.
+
+### Camera firmware
+
+A SmartNav 4 coming up from a cold start needs a configuration image. Supply your own `sn4.fw` or a matching camera library file. The application reads the file as data and checks the firmware digest before accessing the camera. It can load the image into volatile camera memory. It does not flash the camera's EEPROM. The following SHA-256 digest identifies the supported firmware.
+
+```text
+8add157e4080541586ed7099da23cbcf53ab0946ed323693514bf5a9ef750439
+```
+
+The firmware import command is `python smartnav_usb.py /path/to/sn4.fw`. It accepts the supported 3.3.0039.0 camera DLL as an alternative input. No Windows installation is needed to import the data on Linux. Keep the firmware private.
+
+### Windows USB binding
+
+Use a separate test machine or a spare device with independent backup input. In Device Manager, confirm the device hardware ID is `USB\VID_131D&PID_0106`. Check which driver is bound and make sure you have the original driver available before changing anything. Never replace a generic HID mouse, a hub or another device's driver.
+
+The [libusb Windows guide](https://github.com/libusb/libusb/wiki/Windows#driver-installation) describes binding WinUSB using [Zadig](https://zadig.akeo.ie/). A device using the NaturalPoint driver may still be visible to libusb for descriptor inspection. Only proceed to streaming tests on Windows when the intended SmartNav 4 is bound to WinUSB. If you need to return to SmartNAV, restore the original driver for that same device and verify it with the original application. A driver change can interrupt pointer access. The Huga Mouse installer and diagnostics do not perform this change.
+
+### Diagnostics
+
+- `python smartnav_usb.py --check` reads descriptors and verifies the local firmware. It does not claim the interface or prove streaming capability.
+- `python smartnav_usb.py --sample` opens the camera, initializes it and counts valid frames, dots and button state changes. The five-second capture starts after initialization. No pointer or click commands are issued.
+- A physical SmartNav 4 matched the required USB descriptors on Windows. Tests with a simulated device cover cold and warm startup, transfer boundaries, marker parsing and resource cleanup. Physical Direct USB streaming has not yet been verified on either operating system.
+
+## Optional Windows camera bridge
 
 The supported device is a NaturalPoint SmartNav 4 with USB ID `131d:0106`. The Windows bridge in [Camera.cs](../Camera.cs) runs as a separate x86 process using the installed NaturalPoint driver and camera library. The graphical application processes marker coordinates and switch states.
 
@@ -28,7 +56,7 @@ The click test counts physical switch presses separately from completed clicks r
 
 ## Linux
 
-[smartnav_usb.py](../smartnav_usb.py) implements the USB transport and decodes scan lines into marker coordinates. It verifies the local firmware image before attempting to configure the device. The Linux implementation uses the [Linuxtrack hardware protocol](https://github.com/uglyDwarf/linuxtrack/blob/205f8d65107059061645f9c1a3c7a2c5828383d5/src/tir_hw.c) and [image format](https://github.com/uglyDwarf/linuxtrack/blob/205f8d65107059061645f9c1a3c7a2c5828383d5/src/tir_img.c). See the [upstream license](../LICENSE-linuxtrack).
+[smartnav_usb.py](../smartnav_usb.py) implements the USB transport and decodes scan lines into marker coordinates. It verifies the local firmware image before attempting to configure the device. The shared driver uses the [Linuxtrack hardware protocol](https://github.com/uglyDwarf/linuxtrack/blob/205f8d65107059061645f9c1a3c7a2c5828383d5/src/tir_hw.c) and [image format](https://github.com/uglyDwarf/linuxtrack/blob/205f8d65107059061645f9c1a3c7a2c5828383d5/src/tir_img.c). See the [upstream license](../LICENSE-linuxtrack).
 
 Testing on a virtual X server exercises the interface, XTest output and simulated input. It does not validate USB initialization, hardware switch polarity or tracking quality on a physical Linux machine.
 

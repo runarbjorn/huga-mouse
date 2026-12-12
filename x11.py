@@ -2,7 +2,6 @@
 from language import tr
 import ctypes as c
 import os
-from smartnav_usb import Source
 
 
 class Mouse:
