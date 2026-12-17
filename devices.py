@@ -11,6 +11,8 @@ def choices(legacy=False):
     if legacy:
         options['legacy']=tr('SmartNAV compatibility')
     options['pointer']=tr('System pointer · dwell clicks')
+    if os.name=='nt':
+        options['nano']='HeadMouse Nano · SmartCU'
     return options
 
 
@@ -41,7 +43,7 @@ class PointerClock:
 def open_source(choice,platform):
     if choice=='usb':
         return smartnav_usb.Source()
-    if choice=='pointer':
+    if choice in ('pointer','nano'):
         return PointerClock()
     if choice=='legacy':
         return platform.Source()

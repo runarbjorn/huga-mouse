@@ -40,6 +40,7 @@ static class Launcher {
         bool first;
         using(var single=new Mutex(true,@"Local\HugaMus.Control",out first)){
             if(!first){
+                if(args.Length>0 && args[0]=="--login")return 0;
                 for(int i=0;i<30;i++){
                     var window=FindWindow("HugaMus.Notification.1",null);
                     if(window!=IntPtr.Zero){
@@ -57,6 +58,7 @@ static class Launcher {
             string dir=AppDomain.CurrentDomain.BaseDirectory;
             try{
                 string mode=args.Length>0 && args[0]=="--preview" ? " --preview" :
+                            args.Length>0 && args[0]=="--login" ? " --login" :
                             args.Length>0 && args[0]=="--click-test" ? " --click-test" :
                             args.Length>0 && args[0]=="--trial" ? " --trial" :
                             args.Length>0 && args[0]=="--start" ? " --start" : "";

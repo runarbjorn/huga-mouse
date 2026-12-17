@@ -1,0 +1,40 @@
+HugaMús fyrir Windows x64
+==========================
+
+Uppsetning fyrir HeadMouse Nano
+
+1. Afþjappaðu allri möppunni þar sem þú ætlar að geyma forritið.
+2. Notaðu Python 3.10 eða nýrra með Tk frá https://www.python.org/downloads/windows/
+   Hraðastýring Nano þarf Raw Accel 1.7.1-rekilinn.
+   https://github.com/a1xd/rawaccel/releases/tag/v1.7.1
+   Rekillinn fylgir ekki. Raw Accel-glugginn má vera lokaður.
+   Ef þú sóttir frumkóðann af GitHub þarftu fyrst að búa til forritið.
+   Opnaðu PowerShell í HugaMús-möppunni og keyrðu eftirfarandi skipun.
+   Settu slóðina að möppunni með wrapper.dll í stað C:\Tools\RawAccel.
+
+   .\build.ps1 -RawAccelDirectory "C:\Tools\RawAccel"
+
+   Slepptu þessu skrefi ef HugaMouse.exe og Nano movement\NanoMotion.exe
+   fylgja pakkanum. Nano þarf hvorki WinUSB né fastbúnað fyrir SmartNav.
+3. Opnaðu HugaMouse.exe. Veldu Tæki (Devices) → Inntakstæki (Input device)
+   → HeadMouse Nano · SmartCU. Venjuleg kerfismús er líka valkostur.
+4. Veldu Hreyfing (Movement). Stilltu hraða á bilinu 50–300% og styrk SmartCU
+   á bilinu 10–120. Kveiktu á SmartCU til að nota valinn hraða og síu saman.
+   Veldu Virkja og vista (Apply movement settings) eftir breytingar á hraða.
+   Styrkur SmartCU breytist strax og vistast sjálfkrafa.
+5. Undir Smellir (Clicks) geturðu valið bið fyrir drag frá 0 til 500 ms.
+   0 slekkur á smellihjálp. Til að draga heldurðu inni lengur en biðin segir til um.
+   Sjálfvirkir smellir eru sjálfstæð stilling.
+   Prófaðu báða rofa á bláa prófunarskjánum. Lengdu biðina ef stuttur
+   smellur verður að dragi. Styttu hana ef erfitt er að byrja að draga.
+6. Undir Tæki (Devices) má velja Ræsa við innskráningu í Windows
+   (Start at Windows sign-in). Slökktu þar á sjálfræsingu áður en þú flytur möppuna.
+
+Hraðinn gildir fyrir Nano. SmartCU og smellihjálp geta haft áhrif á aðrar mýs.
+Windows sér um ferðina yfir skjábrúnir. Slökktu á SmartCU undir Hreyfing til að
+nota mýkingu Raw Accel í staðinn. Nota Windows-hreyfingu (Use Windows movement)
+tekur hraðastillinguna af og stöðvar síuna.
+
+Ef þú vilt skipta um tæki meðan HugaMús er í gangi skaltu velja Tæki og
+Stöðva til að skipta um tæki. Frekari upplýsingar eru í README.md.
+Viðmótið er á ensku nema umhverfisbreytan HUGAMOUSE_LANG sé stillt á is.

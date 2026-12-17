@@ -2,7 +2,7 @@
 
 **Use head movement to point and switches or dwell time to click.** Huga Mouse (Icelandic *HugaMús*) is an independent desktop application for Windows and Linux/Xorg. Its name comes from *Hugi* and the Icelandic word *mús* (mouse).
 
-[Choose an input](#choose-an-input) · [Windows](#windows) · [Linux](#linux) · [Controls](#controls) · [Hardware notes](docs/hardware.md)
+[HeadMouse Nano setup](#headmouse-nano-and-smartcu) · [Leiðbeiningar á íslensku](LESTU-MIG.txt) · [Choose an input](#choose-an-input) · [Windows](#windows) · [Linux](#linux) · [Controls](#controls) · [Hardware notes](docs/hardware.md)
 
 ![Huga Mouse with linked horizontal and vertical speed controls, smoothing, a marker display and shortcuts](docs/movement.png)
 
@@ -10,17 +10,18 @@
 
 ## Choose an input
 
-**You can use Huga Mouse without installing the SmartNAV application on Windows or Linux.** Open **Camera → Input device** before starting. The available features depend on what the device reports.
+**You can use Huga Mouse without installing the SmartNAV application on Windows or Linux.** Open **Devices → Input device** before starting. The available features depend on what the device reports.
 
 | Input | What it does | Status |
 | --- | --- | --- |
 | **Direct USB · SmartNav 4** | Huga Mouse reads the camera and its two switch inputs through its own user-space USB driver. | Experimental on both platforms. USB descriptors checked against a physical camera. Initialization and frame processing tested with a simulated device. Live streaming needs hardware verification. |
-| **System pointer · dwell clicks** | Adds optional dwell clicks to a mouse that already moves the desktop pointer, including the type of USB mouse emulated by HeadMouse Nano. | No camera, firmware or special driver required by Huga Mouse. HeadMouse Nano hardware has not been tested. |
+| **System pointer · dwell clicks** | Adds optional dwell clicks to a mouse that already moves the desktop pointer, including the type of USB mouse emulated by HeadMouse Nano. | No camera, firmware or special driver required by Huga Mouse. No extra motion filter is active in this mode. |
+| **HeadMouse Nano · SmartCU** | Optional Windows x64 controls for speed, smoothing, click assistance and sign-in. | Tested with a Nano on one Windows PC. See the [setup guide](#headmouse-nano-and-smartcu). |
 | **SmartNAV compatibility** | Uses the installed camera library and existing NaturalPoint USB driver. Available on Windows with the matching installation and bridge. | The original Windows path used for physical SmartNav 4 tracking and switch tests. |
 
 Direct USB supports **SmartNav 4 (131d:0106)**. The camera needs its own firmware data. The application, the USB driver and the firmware are separate components. No NaturalPoint files are included in this repository.
 
-A standard USB mouse reports pointer movement that the device has already processed. In system pointer mode Huga Mouse observes the desktop pointer for dwell clicks. It does not apply a second motion filter, move the pointer, intercept physical switches or distinguish one HID mouse from another. Camera settings and speed sliders apply to tracking inputs only.
+A standard USB mouse reports pointer movement that the device has already processed. In system pointer mode Huga Mouse observes the desktop pointer for dwell clicks. It does not apply a second motion filter, move the pointer, intercept physical switches or distinguish one HID mouse from another. Select the separate Nano option for motion controls.
 
 TrackIR 5 and ordinary webcams require different capture and tracking code. They are not supported by the SmartNav 4 driver. Wayland is also unsupported.
 
@@ -30,7 +31,28 @@ Use a regular Python 3.10 or newer installation with Tk from [python.org](https:
 
 ### System pointer
 
-Run `python hugamus.py`, open **Camera → Input device**, choose **System pointer · dwell clicks**, then select **Start dwell controls**. The toolbar starts with automatic clicks off. Select an action to enable it. No SmartNAV installation or USB packages are needed for this mode.
+Run `python hugamus.py`, open **Devices → Input device**, choose **System pointer · dwell clicks**, then select **Start dwell controls**. Open **Dwell toolbar** from the sidebar if you want automatic clicks and select an action. No SmartNAV installation or USB packages are needed for this mode.
+
+### HeadMouse Nano and SmartCU
+
+This optional mode is for a HeadMouse Nano (USB 0A95:0003) on Windows x64. Use a regular Python installation with Tk. The Nano speed controls require the [Raw Accel 1.7.1 driver](https://github.com/a1xd/rawaccel/releases/tag/v1.7.1). The application does not install drivers. The Raw Accel window can stay closed.
+
+**Building the GitHub download.** The source archive does not include executables or driver libraries. Extract Raw Accel separately. In PowerShell, open the Huga Mouse source directory and run the following with the folder containing `wrapper.dll`, `Newtonsoft.Json.dll` and `LICENSE`. Skip the build if you already have both `HugaMouse.exe` and `Nano movement\NanoMotion.exe`.
+
+```powershell
+.\build.ps1 -RawAccelDirectory "C:\Tools\RawAccel"
+```
+
+Keep the application folder in a stable location. Leave the Nano on its normal mouse driver. The SmartNav camera's WinUSB and firmware instructions do not apply to the Nano.
+
+1. Open **HugaMouse.exe** and select **Devices → Input device → HeadMouse Nano · SmartCU**. Selecting a device does not apply a speed or start a filter. Camera lighting, dot tracking, camera switches and firmware controls are hidden.
+2. Under **Movement**, set your own speed (50–300%) and SmartCU strength (10–120). **Turn on SmartCU** saves and applies the chosen speed and sets the driver's smoothing and damping to zero. Use **Apply movement settings** after changing the speed. Strength updates live. To use the driver's smoothing or small movement damping instead, turn off SmartCU first.
+3. Under **Clicks**, set **Delay before dragging** from 0 to 500 ms. Zero disables assistance. With SmartCU active, small movements during the first part of a press are discarded. Release early to click or hold longer to drag. The filter passes button messages through unchanged. Dwell clicks are optional and independent.
+4. To restore these settings at Windows sign-in, enable **Start at Windows sign-in** under **Devices** after saving a speed. Disable it there before moving the folder. Open the tray icon to return to settings. **Use Windows movement** removes the Nano speed profile and stops the filter.
+
+Speed is device-specific. SmartCU smoothing and click assistance can affect other mice. Windows handles monitor transitions. The filter operates on desktop movement, independently of the NaturalPoint camera software. Preferences are per Windows user. Camera profiles, device selection and Nano settings are stored separately.
+
+**Testing and recovery.** Use **Clicks → Test clicks on a blue screen** to check both switches. If a tap starts a drag, increase the delay a little. If a deliberate drag starts too late, shorten the delay. **Pause** suspends SmartCU and click assistance. Turn off SmartCU under **Movement** to leave the speed profile active. If the device selector is locked, use **Stop to change device** under **Devices**.
 
 ### Direct USB for SmartNav 4
 
@@ -44,7 +66,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe hugamus.py
 ```
 
-2. In **Camera**, choose **Direct USB · SmartNav 4** and use **Import firmware** to select your own `sn4.fw`. You can also supply a matching `cameradll.dll` as a data file. Huga Mouse reads the firmware bytes and verifies their hash. This route does not load the DLL as executable code.
+2. In **Devices**, choose **Direct USB · SmartNav 4** and use **Import firmware** to select your own `sn4.fw`. You can also supply a matching `cameradll.dll` as a data file. Huga Mouse reads the firmware bytes and verifies their hash. This route does not load the DLL as executable code.
 3. With a test camera already bound to WinUSB, follow the [first camera test](#first-camera-test). The firmware stays in your local user directory.
 
 ### Optional launcher and compatibility mode
@@ -67,7 +89,7 @@ On Ubuntu or Debian, open the extracted project directory and run the installer 
 sh install-linux.sh
 ```
 
-The installer uses sudo for system packages and a udev rule limited to USB ID `131d:0106`. It installs the app for the current user. Launch **Huga Mouse** from the applications menu. Choose **System pointer** for dwell clicks with an existing mouse. For SmartNav 4, select **Camera → Import firmware** and choose your own `sn4.fw`.
+The installer uses sudo for system packages and a udev rule limited to USB ID `131d:0106`. It installs the app for the current user. Launch **Huga Mouse** from the applications menu. Choose **System pointer** for dwell clicks with an existing mouse. For SmartNav 4, select **Devices → Import firmware** and choose your own `sn4.fw`.
 
 If you already have that file, you can import it during installation instead.
 
@@ -105,14 +127,14 @@ On Windows use `.\.venv\Scripts\python.exe` instead of `python3`. The first comm
 
 On first launch Windows can import the installed `Default.xml` if available. Your switch assignments and shortcuts may differ. Global keys can also reach other applications.
 
-- **Movement** lets you link both axes or tune them separately. Start with **Use SmartNAV 3.3 movement**, speed **11** and smoothing **120**. This filter is implemented in Huga Mouse and works independently of the SmartNAV software.
+- **Movement** with a camera lets you link both axes or tune them separately. Start with **Use SmartNAV 3.3 movement**, speed **11** and smoothing **120**. This filter is implemented in Huga Mouse and works independently of the SmartNAV software.
 - **Dwell toolbar** lets you select a click action. To drag, dwell on the item and then dwell at the destination. Select **Off** to stop dwell clicks.
-- **Camera** shows detected dots. Green means the dot is within the size limits. Lower the light threshold if the marker is difficult to detect.
+- **Devices** shows camera settings when a camera is selected. Green means the dot is within the size limits. Lower the light threshold if the marker is difficult to detect.
 - **Save** keeps your profile for next time. Use **Settings** to create a profile or import a SmartNAV XML file.
 
 ## Language and startup options
 
-English is the default. To use the Icelandic interface, set `HUGAMOUSE_LANG=is` before starting. The optional `HUGAMOUSE_INPUT` environment variable selects the initial input. Valid values are `usb`, `pointer` and, where available, `legacy`. Quit any running instance before changing startup options.
+English is the default. To use the Icelandic interface, set `HUGAMOUSE_LANG=is` before starting. The optional `HUGAMOUSE_INPUT` environment variable selects the initial input. Valid values are `usb`, `pointer`, `nano` (Windows) and, where available, `legacy`. Windows remembers the last choice made in Devices and prefers it over this initial value. Quit any running instance before changing startup options.
 
 ```powershell
 $env:HUGAMOUSE_LANG = 'is'

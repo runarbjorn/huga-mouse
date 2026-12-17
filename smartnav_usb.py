@@ -170,7 +170,7 @@ class Source:
         try:
             fw = firmware(CONFIG/'sn4.fw')
         except FileNotFoundError as e:
-            raise RuntimeError(tr('Import sn4.fw in the Camera panel before starting Direct USB.')) from e
+            raise RuntimeError(tr('Import sn4.fw in the Devices panel before starting Direct USB.')) from e
         require_compatible_binding()
         self.usb,self.dev = discover()
         self.io_lock = threading.Lock()

@@ -101,7 +101,8 @@ class Tray:
             item(1,tr('Open Huga Mouse'))
             U.AppendMenuW(menu,0x800,0,None)
             item(2,tr('Resume') if self.paused else tr('Pause tracking'),self.active)
-            item(3,tr('Center pointer'),self.active)
+            if not getattr(self,'pointer_only',False):
+                item(3,tr('Center pointer'),self.active)
             item(4,tr('Mini panel'))
             U.AppendMenuW(menu,0x800,0,None)
             if self.can_restore:

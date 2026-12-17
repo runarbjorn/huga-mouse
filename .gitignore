@@ -38,6 +38,7 @@ profiles*.json
 last-test*
 last-click-test*
 runtime/
+/Nano movement/
 artifacts/
 recordings/
 *.csv

@@ -98,6 +98,7 @@ class Mouse:
     def __init__(self):
         self.bounds = tuple(U.GetSystemMetrics(i) for i in (76, 77, 78, 79))
         self.logical_size = logical_size()
+        self.button_flags = {}
 
     def relative(self,dx,dy):
         event = RelativeInput(dx=dx,dy=dy,flags=1)
@@ -117,7 +118,15 @@ class Mouse:
             U.WindowFromPoint.argtypes = [w.POINT]
             if U.WindowFromPoint(w.POINT(*self.pos())) != self.test_canvas:
                 return
-        U.mouse_event({'left': 2, 'right': 8, 'middle': 32}[key] << (not down), 0, 0, 0, 0)
+        if down:
+            flags = {'left': 2, 'right': 8, 'middle': 32}[key]
+            if key != 'middle' and U.GetSystemMetrics(23):  # SM_SWAPBUTTON
+                flags = 8 if key == 'left' else 2
+            self.button_flags[key] = flags
+        else:
+            flags = self.button_flags.pop(key, 0) << 1
+        if flags:
+            U.mouse_event(flags, 0, 0, 0, 0)
 
     def scroll(self, step):
         U.mouse_event(0x800, 0, 0, step*120, 0)

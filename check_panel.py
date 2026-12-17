@@ -18,6 +18,7 @@ def check():
         stack.enter_context(patch.dict(os.environ,{'HUGAMOUSE_INPUT':'usb'}))
         if WIN:
             root=Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            stack.enter_context(patch('profiles.BASE',root))
             stack.enter_context(patch('windows.SN',root/'absent.exe'))
         a=App(r)
     errors=[]
@@ -59,14 +60,15 @@ def check():
         a.toolbar=None
         print('navigation, settings, mini, toolbar OK',flush=True)
         with patch('smartnav_usb.discover',side_effect=AssertionError('unwanted USB access')):
-            a.device_box.current(list(a.options).index('pointer'))
-            a.device_box.event_generate('<<ComboboxSelected>>')
+            a.select_device('pointer',remember=False)
             spin()
             assert a.device=='pointer'
             a.begin()
             spin(.3)
             assert a.source and a.frames>0 and a.control.dwell_action=='none'
             assert a.device_box.instate(['disabled'])
+            assert a.toolbar is None
+            a.bar()
             a.stop()
             a.toolbar.destroy()
             a.toolbar=None

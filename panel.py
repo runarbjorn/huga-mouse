@@ -16,7 +16,7 @@ BG, SIDE, PANEL, FIELD = '#10151f','#151c28','#1b2432','#273448'
 FG, SUB, FAINT, MINT, LINE = '#eff6ff','#b4c2d6','#97aac3','#65e1c0','#304057'
 PATH = Path(__file__).resolve().parent
 PAGES = [(tr('Movement'),'move'),(tr('Clicks'),'click'),(tr('Shortcuts'),'keys'),
-         (tr('Behavior'),'sliders'),(tr('Camera'),'camera'),(tr('Settings'),'settings')]
+         (tr('Behavior'),'sliders'),(tr('Devices'),'camera'),(tr('Settings'),'settings')]
 
 
 class Panel:
@@ -108,6 +108,11 @@ class Panel:
                   selectforeground=[('readonly',FG)],selectbackground=[('readonly',FIELD)])
         style.configure('Head.TCombobox',background=BG)
         style.configure('TEntry',padding=8,fieldbackground=FIELD,foreground=FG)
+        style.configure('Nano.TSpinbox',padding=(self.px(9),self.px(5)),
+                        fieldbackground=FIELD,foreground=FG,background=PANEL,arrowcolor=FG,
+                        insertcolor=FG,selectbackground='#34685f',selectforeground=FG,
+                        bordercolor=LINE,lightcolor=FIELD,darkcolor=FIELD)
+        style.map('Nano.TSpinbox',bordercolor=[('focus',MINT)])
         if WIN:
             import ctypes as c
             from windows import U
@@ -208,7 +213,8 @@ class Panel:
         self.view.pack()
         self.view.create_image(0,0,image=self.art['radar'],anchor='nw')
         self.progress=ttk.Progressbar(camera,maximum=1)
-        self.text(camera,'',13,False,SUB,textvariable=self.status).pack(anchor='w',pady=(u(9),0))
+        self.monitor_status=self.text(camera,'',13,False,SUB,textvariable=self.status,justify='left')
+        self.monitor_status.pack(anchor='w',pady=(u(9),0))
         self.quick=self.card(self.right,16)
         self.text(self.quick,tr('Quick controls'),16,True).pack(anchor='w',pady=(0,u(6)))
         self.mode_buttons={}
@@ -237,20 +243,34 @@ class Panel:
         if state==self.run_state:
             return
         self.run_state=state
-        pointer=self.device=='pointer'
+        pointer=self.device in ('pointer','nano')
         legacy=self.device=='legacy'
         for key in ('center','precision','scroll'):
-            self.mode_buttons[key].state(['disabled'] if pointer else ['!disabled'])
-        self.device_title.configure(text='  '+(tr('Pointer') if pointer else 'SmartNav 4'))
+            button=self.mode_buttons[key]
+            if pointer:
+                button.pack_forget()
+            elif not button.winfo_manager():
+                button.pack(fill='x',pady=(self.px(6),0))
+        if pointer:
+            self.view.pack_forget()
+        elif not self.view.winfo_manager():
+            self.view.pack(before=self.monitor_status)
+        self.device_title.configure(text='  '+('HeadMouse Nano' if self.device=='nano' else tr('Pointer') if pointer else 'SmartNav 4'))
         text=tr('Start dwell controls') if pointer else tr('Take over from SmartNAV') if legacy else tr('Start tracking')
         self.start.configure(text='   '+text)
         back=legacy and self.can_restore
         self.exit_button.configure(text='   '+(tr('Back to SmartNAV') if back else tr('Quit Huga Mouse')),
                                    image=self.art['backlight' if back else 'exitlight'],
                                    command=lambda:self.close(back))
-        if hasattr(self,'device_box'):
+        if hasattr(self,'device_box') and self.device_box.winfo_exists():
             self.device_box.configure(state='disabled' if running else 'readonly')
-            self.import_button.state(['disabled'] if running or self.device!='usb' else ['!disabled'])
+            if self.import_button is not None:
+                self.import_button.state(['disabled'] if running or self.device!='usb' else ['!disabled'])
+            if getattr(self,'change_input_button',None):
+                if running:
+                    self.change_input_button.pack(anchor='w',pady=self.px(6))
+                else:
+                    self.change_input_button.pack_forget()
         for widget in (self.start,self.try_button,self.hide_button):
             widget.pack_forget()
         if running:
@@ -281,10 +301,10 @@ class Panel:
         ttk.Checkbutton(parent,text=text+'   ',variable=v,command=lambda:self.change(key,v.get())).pack(
             side='left',expand=True,fill='x',padx=(0,self.px(8) if row else 0))
 
-    def slider(self,key,text,lo,hi,unit=''):
+    def slider(self,key,text,lo,hi,unit='',*,initial=None,on_change=None):
         u=self.px
         row=self.row()
-        v=self.vars[key]=tk.IntVar(value=self.cfg[key])
+        v=self.vars[key]=tk.IntVar(value=self.cfg[key] if initial is None else initial)
         show=tk.StringVar()
         top=ttk.Frame(row)
         top.pack(fill='x')
@@ -315,7 +335,10 @@ class Panel:
         def adjust(*_):
             paint()
             if not self.busy:
-                self.change(key,v.get())
+                if on_change is not None:
+                    on_change(v.get())
+                else:
+                    self.change(key,v.get())
         def move(e):
             cv.focus_set()
             fraction=(e.x-u(11))/max(1,cv.winfo_width()-2*u(11))

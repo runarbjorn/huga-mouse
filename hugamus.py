@@ -17,6 +17,8 @@ from motion import Controller, defaults, ACTIONS, KEYS
 WIN = os.name=='nt'
 if WIN:
     import windows as platform
+    import nano_motion
+    import nano_smart
 else:
     import x11 as platform
 
@@ -30,6 +32,17 @@ class App(Panel):
         legacy=self.can_restore and platform.SN.with_name('cameradll.dll').is_file() and platform.BRIDGE.is_file()
         self.options=devices.choices(legacy)
         self.device=devices.preferred(legacy)
+        if WIN and '--login' not in sys.argv:
+            try:
+                preferred=(profiles.BASE/'input-device.txt').read_text().strip()
+                if preferred in self.options:
+                    self.device=preferred
+            except OSError:
+                pass
+        self.login_enabled=tk.BooleanVar(value=False)
+        self.login_message=tk.StringVar()
+        self.login_checked=False
+        self.nano_active=None
         root.title(tr('Huga Mouse'))
         self.tray=None
         self.was_zoomed=False
@@ -38,6 +51,31 @@ class App(Panel):
         self.cfg = self.profiles[self.name]
         self.control = Controller(self.mouse,self.cfg,preview)
         self.source = self.toolbar = None
+        self.nano_job=None
+        self.nano_job_action=None
+        self.nano_values=None
+        self.nano_status=tk.StringVar()
+        self.smart_session=None
+        self.smart_strength=30
+        self.smart_sent=None
+        self.click_delay=0
+        self.delay_sent=None
+        self.restore_attempts=0
+        self.smart_status=tk.StringVar(value=tr('Off'))
+        self.smart_pending=False
+        if WIN:
+            try:
+                delay=int((profiles.BASE/'click-delay.txt').read_text())
+                if 0<=delay<=500:
+                    self.click_delay=delay
+            except (OSError,ValueError):
+                pass
+            try:
+                strength=int((profiles.BASE/'smart-strength.txt').read_text())
+                if 10<=strength<=120:
+                    self.smart_strength=strength
+            except (OSError,ValueError):
+                pass
         self.target = None
         self.trial = False
         self.dots = []
@@ -60,7 +98,10 @@ class App(Panel):
                 self.tray=Tray(self.can_restore and self.device=='legacy')
             except OSError:
                 self.tray=None
-        self.select_device(self.device)
+        self.select_device(self.device,remember=False)
+        if (WIN and not preview and 'HUGAMOUSE_INPUT' not in os.environ and
+                not (profiles.BASE/'input-device.txt').is_file() and '--start' not in sys.argv):
+            self.tabs.select(4)
         root.protocol('WM_DELETE_WINDOW',self.hide if WIN and not preview else self.close)
         root.bind('<Unmap>',self.on_minimize,add=True)
         root.bind('<Configure>',self.track_state,add=True)
@@ -106,20 +147,36 @@ class App(Panel):
         self.root.lift()
         self.root.focus_force()
 
-    def select_device(self,choice):
+    def select_device(self,choice,remember=True):
         if self.source or choice not in self.options:
             return
+        rebuild=self.device!=choice
+        if rebuild and self.nano_job and self.nano_job_action!='read':
+            self.device_box.set(self.options[self.device])
+            return
+        if rebuild and remember and WIN and not self.preview:
+            try:
+                profiles.BASE.mkdir(parents=True,exist_ok=True)
+                (profiles.BASE/'input-device.txt').write_text(choice)
+            except OSError as error:
+                self.nano_status.set(str(error))
+        if choice!='nano':
+            self.stop_smart()
         self.device=choice
         self.last_points=self.last_display=None
         self.control.reset()
         if self.tray:
             self.tray.can_restore=self.can_restore and choice=='legacy'
+            self.tray.pointer_only=choice in ('nano','pointer')
         self.root.title(tr('Huga Mouse')+'   •   '+self.options[choice])
         self.note.set({
             'legacy':tr('Select “Take over from SmartNAV” to start tracking.'),
-            'usb':tr('Direct USB is experimental. Select Camera to import firmware or change the input.'),
+            'usb':tr('Direct USB is experimental. Select Devices to import firmware or change the input.'),
+            'nano':tr('Adjust the speed and SmartCU strength under Movement. Click assistance is under Clicks.'),
             'pointer':tr('Your device moves the pointer. Select an action on the dwell toolbar to enable automatic clicks.'),
         }[choice])
+        if rebuild:
+            self.build()
         self.update_runbox()
 
     def import_firmware(self):
@@ -158,6 +215,281 @@ class App(Panel):
         for page in self.tabs.winfo_children():
             page.destroy()
         self.page(tr('Movement'))
+        if self.device in ('pointer','nano'):
+            self.build_pointer_movement()
+        else:
+            self.build_camera_movement()
+        self.page(tr('Clicks'))
+        self.build_clicks_and_settings()
+        self.tabs.select(old)
+        self.busy=False
+
+    def build_pointer_movement(self):
+        if self.device!='nano':
+            self.section(tr('System pointer'))
+            self.help(tr('Adjust your pointer speed in system settings.'))
+            return
+        if not nano_motion.HELPER.is_file():
+            self.section('HeadMouse Nano')
+            self.help(tr('Install the optional Windows Nano component and Raw Accel driver. See the setup guide.'))
+            return
+        self.section(tr('SmartCU filter'))
+        row=self.row()
+        self.nano_smart_button=self.button(row,'',self.toggle_smart)
+        self.nano_smart_button.pack(side='left',fill='x',expand=True)
+        self.text(row,'',15,True,MINT,textvariable=self.smart_status).pack(side='right',padx=self.px(12))
+        self.slider('nano_strength',tr('SmartCU strength'),10,120,initial=self.smart_strength,
+                    on_change=self.set_smart_strength)
+        self.help(tr('SmartCU applies the selected speed, turns off Raw Accel smoothing and affects all mice. Windows handles screen edges.'))
+        self.section('HeadMouse Nano')
+        gain, smoothing, jitter=self.nano_values or nano_motion.saved() or (100,0,0)
+        self.slider('nano_gain',tr('Speed'),50,300,'%',initial=gain,on_change=self.speed_changed)
+        self.nano_gain=self.vars['nano_gain']
+        self.nano_smoothing=tk.StringVar(value=str(smoothing))
+        self.nano_jitter=tk.StringVar(value=str(jitter))
+        self.nano_raw_fields=[]
+        for label,var,lo,hi,step in [
+                (tr('Raw Accel smoothing (ms)'),self.nano_smoothing,0,100,5),
+                (tr('Small movement damping (%)'),self.nano_jitter,0,80,5)]:
+            row=self.row()
+            self.text(row,label).pack(side='left')
+            spin=ttk.Spinbox(row,from_=lo,to=hi,increment=step,textvariable=var,width=7,style='Nano.TSpinbox')
+            spin.pack(side='right')
+            self.nano_raw_fields.append(spin)
+        row=self.row()
+        self.nano_apply_button=self.button(row,tr('Apply movement settings'),self.apply_nano,
+                                           style='Main.TButton')
+        self.nano_apply_button.pack(side='left')
+        self.nano_reset_button=self.button(row,tr('Use Windows movement'),lambda:self.run_nano('off'))
+        self.nano_reset_button.pack(side='left',padx=self.px(6))
+        self.text(self.tab,'',13,False,SUB,textvariable=self.nano_status,
+                  wraplength=self.px(440),justify='left').pack(anchor='w',pady=self.px(4))
+        self.update_nano_buttons()
+        if not self.preview and self.nano_values is None and self.nano_job is None:
+            self.run_nano('read')
+
+    def speed_changed(self,value):
+        if not self.nano_values or self.nano_values[0]!=value:
+            self.nano_status.set(tr('Select Apply and save to change the speed.'))
+
+    def update_nano_buttons(self):
+        if self.device=='nano' and hasattr(self,'nano_apply_button') and self.nano_apply_button.winfo_exists():
+            state=['disabled'] if self.preview or self.nano_job else ['!disabled']
+            self.nano_apply_button.state(state)
+            self.nano_reset_button.state(state)
+            on=self.smart_session is not None
+            self.nano_smart_button.configure(text=tr('Turn off SmartCU') if on else tr('Turn on SmartCU'),
+                                             style='Selected.TButton' if on else 'Main.TButton')
+            self.nano_smart_button.state(['!disabled'] if on else state)
+            for spin in self.nano_raw_fields:
+                spin.state(['disabled'] if on or self.preview else ['!disabled'])
+
+    def set_smart_strength(self,value):
+        self.smart_strength=value
+        self.sync_smart()
+        if getattr(self,'strength_timer',None):
+            self.root.after_cancel(self.strength_timer)
+        self.strength_timer=self.root.after(350,self.save_smart_strength)
+
+    def set_click_delay(self,value):
+        self.click_delay=value
+        self.sync_smart()
+        if getattr(self,'delay_timer',None):
+            self.root.after_cancel(self.delay_timer)
+        self.delay_timer=self.root.after(350,self.save_click_delay)
+
+    def save_click_delay(self):
+        self.delay_timer=None
+        try:
+            profiles.BASE.mkdir(parents=True,exist_ok=True)
+            (profiles.BASE/'click-delay.txt').write_text(str(self.click_delay))
+        except OSError as error:
+            self.note.set(str(error))
+
+    def save_smart_strength(self):
+        self.strength_timer=None
+        try:
+            profiles.BASE.mkdir(parents=True,exist_ok=True)
+            (profiles.BASE/'smart-strength.txt').write_text(str(self.smart_strength))
+        except OSError as error:
+            self.nano_status.set(str(error))
+
+    def stop_smart(self):
+        self.restore_attempts=0
+        self.smart_pending=False
+        session,self.smart_session=self.smart_session,None
+        if session:
+            session.close()
+        self.smart_status.set(tr('Off'))
+        self.update_nano_buttons()
+
+    def toggle_smart(self):
+        self.restore_attempts=0
+        if self.smart_session:
+            self.stop_smart()
+            try:
+                nano_motion.remember_smart(False)
+            except OSError as error:
+                self.nano_status.set(str(error))
+        elif not self.preview and not self.nano_job and self.device=='nano':
+            self.smart_pending=True
+            self.run_nano('apply',self.nano_gain.get(),0,0)
+
+    def start_smart(self,active):
+        if self.preview or self.smart_session or self.device!='nano':
+            return
+        if active[1:]!=(0,0):
+            self.nano_status.set(tr('Set Raw Accel smoothing and damping to zero and apply first.'))
+            return
+        self.nano_smoothing.set('0')
+        self.nano_jitter.set('0')
+        self.nano_gain.set(active[0])
+        self.nano_values=active
+        self.smart_sent=0 if self.control.paused else self.smart_strength
+        self.delay_sent=self.click_delay
+        self.smart_session=nano_smart.Session(self.smart_sent,self.delay_sent)
+        self.smart_status.set(tr('Starting…'))
+        self.update_nano_buttons()
+
+    def sync_smart(self):
+        session=self.smart_session
+        if session is None:
+            return
+        try:
+            if session.proc.poll() is not None or (not session.ready.is_set() and time.monotonic()-session.started>4):
+                raise OSError(tr('SmartCU stopped. You can turn it on again.'))
+            strength=0 if self.control.paused else self.smart_strength
+            if strength!=self.smart_sent or self.click_delay!=self.delay_sent:
+                session.update(strength,self.click_delay)
+                self.smart_sent=strength
+                self.delay_sent=self.click_delay
+            if session.ready.is_set():
+                state=tr('Active') if strength else tr('Paused')
+                if self.smart_status.get()!=state:
+                    self.smart_status.set(state)
+        except OSError as error:
+            self.stop_smart()
+            self.nano_status.set(str(error))
+
+    def apply_nano(self):
+        self.restore_attempts=0
+        try:
+            gain=int(self.nano_gain.get())
+            smoothing=int(self.nano_smoothing.get())
+            jitter=int(self.nano_jitter.get())
+            if not 50<=gain<=300 or not 0<=smoothing<=100 or not 0<=jitter<=80:
+                raise ValueError
+        except ValueError:
+            self.nano_status.set(tr('Check the speed and smoothing values.'))
+            return
+        self.run_nano('apply',gain,smoothing,jitter)
+
+    def login(self):
+        if self.device!='nano' or self.preview or not WIN:
+            return
+        self.begin()
+        self.restore_attempts=10
+        self.restore_login()
+
+    def change_input(self):
+        self.stop_smart()
+        self.stop()
+        self.start.state(['!disabled'])
+        self.info.set(tr('Ready'))
+        self.update_runbox()
+        self.device_box.focus_set()
+
+    def restore_login(self):
+        if not self.restore_attempts or self.closed or self.device!='nano' or not self.source:
+            return
+        if self.nano_job:
+            self.root.after(150,self.restore_login)
+            return
+        values=nano_motion.saved()
+        if values is None:
+            self.restore_attempts=0
+            return
+        self.restore_attempts-=1
+        self.run_nano('login',*values)
+
+    def run_nano(self,action,*values):
+        if self.preview or not WIN or self.device!='nano' or not nano_motion.HELPER.is_file():
+            return
+        if self.nano_job:
+            return
+        if action not in ('read','apply','off','login'):
+            raise ValueError(action)
+        if action=='off':
+            self.stop_smart()
+        try:
+            self.nano_job=nano_motion.command('apply' if action=='login' else action,*values)
+        except OSError as error:
+            self.smart_pending=False
+            self.nano_status.set(str(error))
+            return
+        self.nano_job_action=action
+        self.update_nano_buttons()
+        self.root.after(50,lambda:self.finish_nano(action,values,time.monotonic()+8))
+
+    def finish_nano(self,action,values,deadline):
+        job=self.nano_job
+        if job.poll() is None and time.monotonic()<deadline:
+            self.root.after(50,lambda:self.finish_nano(action,values,deadline))
+            return
+        self.nano_job=None
+        self.nano_job_action=None
+        request=self.smart_pending
+        self.smart_pending=False
+        self.update_nano_buttons()
+        try:
+            if job.poll() is None:
+                job.kill()
+                job.communicate()
+                raise OSError(tr('Could not apply HeadMouse Nano settings.'))
+            output=nano_motion.result(job)
+            if action=='login':
+                self.restore_attempts=0
+            if action=='read':
+                active=tuple(map(int,output.split()))
+                self.nano_active=active
+                self.nano_values=active if self.smart_session or request else nano_motion.saved() or active
+                if self.nano_values!=active:
+                    self.nano_status.set(tr('Saved values are inactive. Current speed: %d%%.') % active[0])
+                elif active==(100,0,0):
+                    self.nano_status.set(tr('Windows movement is active.'))
+                else:
+                    self.nano_status.set(tr('HeadMouse Nano settings applied.'))
+            elif action=='off':
+                nano_motion.remember_smart(False)
+                self.nano_values=None
+                nano_motion.FILE.unlink(missing_ok=True)
+                self.nano_status.set(tr('Windows movement is active.'))
+                self.run_nano('read')
+                return
+            else:
+                self.nano_values=self.nano_active=values
+                if action=='apply':
+                    nano_motion.save(*values)
+                self.nano_status.set(tr('HeadMouse Nano settings applied.'))
+            if self.device=='nano' and self.nano_apply_button.winfo_exists():
+                gain,smoothing,jitter=self.nano_values
+                self.nano_gain.set(gain)
+                self.nano_smoothing.set(str(smoothing))
+                self.nano_jitter.set(str(jitter))
+                if request:
+                    self.start_smart(self.nano_values)
+                    nano_motion.remember_smart(True)
+                elif action=='login' and values[1:]==(0,0) and nano_motion.smart_enabled():
+                    self.start_smart(values)
+        except (OSError,ValueError,subprocess.SubprocessError) as error:
+            self.nano_status.set(str(error))
+            if action=='login':
+                if self.restore_attempts:
+                    self.root.after(3000,self.restore_login)
+                else:
+                    self.show()
+
+    def build_camera_movement(self):
         classic=self.cfg['classic']
         self.section(tr('Speed and smoothing'))
         self.check('classic',tr('Use SmartNAV 3.3 movement'))
@@ -177,16 +509,23 @@ class App(Panel):
         self.combo(row,{i:str(i)+'°' for i in range(0,360,90)},self.cfg['rotation'],lambda v:self.change('rotation',v),7)
         self.check('absolute',tr('Absolute positioning'))
         self.help(tr('With absolute positioning off, movement starts at the current pointer location. Select “Center pointer” to reset the center.'))
-        self.page(tr('Clicks'))
-        self.section(tr('Switches and clicks'))
+    def build_clicks_and_settings(self):
+        classic=self.cfg['classic']
+        if WIN and self.device=='nano' and nano_motion.HELPER.is_file():
+            self.section(tr('Click assistance'))
+            self.slider('click_delay',tr('Delay before dragging'),0,500,' ms',
+                        initial=self.click_delay,on_change=self.set_click_delay)
+            self.help(tr('With SmartCU on, hold a button past this delay to drag. Release sooner to click. Set to 0 to disable.'))
+        elif self.device not in ('pointer','nano'):
+            self.section(tr('Switches and clicks'))
+            for n in ('1','2'):
+                row = self.row()
+                ttk.Label(row,text=tr('Switch ')+n,width=9).pack(side='left')
+                self.combo(row,{k:LABEL[k] for k in ACTIONS},self.cfg['switch'+n],lambda v,i=n:self.change('switch'+i,v))
+                self.check('sticky'+n,tr('Toggle'),row)
+            self.check('release_click',tr('Click on release'))
+            self.check('assist',tr('Briefly hold the pointer still after a click'))
         ttk.Button(self.row(),text=tr('Test clicks on a blue screen · 25 s'),command=self.click_test).pack(anchor='w')
-        for n in ('1','2'):
-            row = self.row()
-            ttk.Label(row,text=tr('Switch ')+n,width=9).pack(side='left')
-            self.combo(row,{k:LABEL[k] for k in ACTIONS},self.cfg['switch'+n],lambda v,i=n:self.change('switch'+i,v))
-            self.check('sticky'+n,tr('Toggle'),row)
-        self.check('release_click',tr('Click on release'))
-        self.check('assist',tr('Briefly hold the pointer still after a click'))
         self.section(tr('Dwell clicks'))
         self.check('dwell',tr('Click automatically when the pointer stops'))
         self.slider('delay',tr('Dwell time'),350,4000,' ms')
@@ -196,6 +535,8 @@ class App(Panel):
         self.page(tr('Shortcuts'))
         self.section(tr('Keyboard'))
         for i,key in enumerate(KEYS):
+            if self.device in ('pointer','nano') and key!='pause':
+                continue
             row=self.row()
             ttk.Label(row,text=LABEL[key],width=15).pack(side='left')
             self.combo(row,CODES,self.cfg['hotkeys'][i],lambda v,j=i:self.binding(j,v))
@@ -204,44 +545,93 @@ class App(Panel):
         self.help(tr('Toggle switches the action on or off with each press. Otherwise, hold the key down. Other apps may also receive these keys.'))
         self.page(tr('Behavior'))
         self.section(tr('Automatic pauses'))
-        self.slider('override',tr('After using another mouse'),0,4000,' ms')
-        self.slider('typing',tr('After typing'),0,2500,' ms')
-        self.section(tr('Activation'))
-        self.check('key_move',tr('Move only while the center key is active'))
-        self.check('start_center',tr('Start at the screen center'))
-        if WIN and not classic:
-            self.check('gravity',tr('Snap to standard Windows buttons'))
-            self.slider('snap',tr('Snap delay'),0,1200,' ms')
-            self.slider('stick',tr('Hold on button'),0,1500,' ms')
-        self.help(tr('If the marker disappears, dwell clicks and dragging stop. Huga Mouse resets the reference point when tracking resumes.'))
-        self.page(tr('Camera'))
+        if self.device in ('pointer','nano'):
+            self.slider('typing',tr('Pause dwell after typing'),0,2500,' ms')
+        else:
+            self.slider('override',tr('After using another mouse'),0,4000,' ms')
+            self.slider('typing',tr('After typing'),0,2500,' ms')
+            self.section(tr('Activation'))
+            self.check('key_move',tr('Move only while the center key is active'))
+            self.check('start_center',tr('Start at the screen center'))
+            if WIN and not classic:
+                self.check('gravity',tr('Snap to standard Windows buttons'))
+                self.slider('snap',tr('Snap delay'),0,1200,' ms')
+                self.slider('stick',tr('Hold on button'),0,1500,' ms')
+            self.help(tr('If the marker disappears, dwell clicks and dragging stop. Huga Mouse resets the reference point when tracking resumes.'))
+        self.page(tr('Devices'))
         self.section(tr('Input device'))
         self.device_box=self.combo(self.row(),self.options,self.device,self.select_device,32)
-        self.import_button=self.button(self.row(),tr('Import firmware'),self.import_firmware)
-        self.import_button.pack(anchor='w')
+        self.change_input_button=self.button(self.tab,tr('Stop to change device'),self.change_input) if self.device in ('nano','pointer') else None
+        self.import_button=None
+        if self.device=='nano':
+            self.section('HeadMouse Nano · SmartCU')
+            self.help(tr('Adjust the speed and SmartCU strength under Movement. Click assistance is under Clicks.'))
+            row=self.row()
+            self.button(row,tr('Movement'),lambda:self.tabs.select(0)).pack(side='left')
+            self.button(row,tr('Clicks'),lambda:self.tabs.select(1)).pack(side='left',padx=self.px(8))
+            if nano_motion.HELPER.is_file():
+                self.login_toggle=ttk.Checkbutton(self.row(),text=tr('Start at Windows sign-in'),
+                    variable=self.login_enabled,command=self.toggle_login)
+                self.login_toggle.pack(fill='x')
+                self.text(self.tab,'',13,False,SUB,textvariable=self.login_message,wraplength=self.px(405),justify='left').pack(anchor='w')
+                self.help(tr('Apply and save the speed first. Sign-in restores saved Nano settings.'))
+                if self.preview:
+                    self.login_toggle.state(['disabled'])
+                elif not self.login_checked:
+                    self.login_checked=True
+                    self.check_login()
+            else:
+                self.help(tr('Install the optional Windows Nano component and Raw Accel driver. See the setup guide.'))
+        elif self.device=='pointer':
+            self.help(tr('Adjust your pointer speed in system settings.'))
+        else:
+            self.import_button=self.button(self.row(),tr('Import firmware'),self.import_firmware)
+            self.import_button.pack(anchor='w')
+            self.section(tr('Lighting and sensitivity'))
+            self.check('ir',tr('Infrared illumination'))
+            self.slider('threshold',tr('Light threshold'),30,253)
+            self.slider('min_area',tr('Minimum dot size'),1,100)
+            self.slider('max_area',tr('Maximum dot size'),100,4000)
+            self.help(tr('A green dot in the camera panel is within the size limits. Lower the light threshold if the marker is hard to detect. No photos are saved.'))
         self.run_state=None
         self.update_runbox()
-        self.section(tr('Lighting and sensitivity'))
-        self.check('ir',tr('Infrared illumination'))
-        self.slider('threshold',tr('Light threshold'),30,253)
-        self.slider('min_area',tr('Minimum dot size'),1,100)
-        self.slider('max_area',tr('Maximum dot size'),100,4000)
-        self.help(tr('A green dot in the camera panel is within the size limits. Lower the light threshold if the marker is hard to detect. No photos are saved.'))
         self.page(tr('Settings'))
         self.section(tr('Profiles'))
         row=self.row()
         self.button(row,tr('New profile'),self.new,'plus').pack(side='left')
         self.button(row,tr('Reset to defaults'),self.reset,'back').pack(side='left',padx=10)
         for name,fn in [(tr('Import SmartNAV XML'),self.xml),(tr('Delete current profile'),self.delete)]:
+            if self.device in ('pointer','nano') and fn==self.xml:
+                continue
             ttk.Button(self.row(),text=name,command=fn).pack(anchor='w')
-        self.help(tr('Changes take effect immediately. Save your profile to keep them for next time. Your SmartNAV files stay unchanged.'))
+        if self.device in ('pointer','nano'):
+            self.help(tr('Profiles store dwell settings and shortcuts. Nano movement and click assistance are saved separately.'))
+        else:
+            self.help(tr('Changes take effect immediately. Save your profile to keep them for next time. Your SmartNAV files stay unchanged.'))
         self.help(tr('Settings file · ')+str(profiles.FILE))
         self.section(tr('Huga Mouse'))
         if WIN:
             self.help(tr('Minimize or close to hide the window in the system tray. Click the tray icon or launch HugaMouse.exe to reopen it.'))
         self.button(self.row(),tr('Quit Huga Mouse'),self.close,'exit').pack(anchor='w')
-        self.tabs.select(old)
-        self.busy=False
+
+    def check_login(self):
+        try:
+            self.login_enabled.set(nano_motion.startup())
+            self.login_message.set('')
+        except OSError as error:
+            self.login_message.set(str(error))
+            self.login_toggle.state(['disabled'])
+
+    def toggle_login(self):
+        enabled=self.login_enabled.get()
+        try:
+            if enabled and not nano_motion.saved():
+                raise OSError(tr('Apply and save your speed under Movement first.'))
+            nano_motion.startup('on' if enabled else 'off')
+            self.login_message.set('')
+        except OSError as error:
+            self.login_enabled.set(not enabled)
+            self.login_message.set(str(error))
 
     def binding(self,i,value,sticky=False):
         if not sticky and value and value in self.cfg['hotkeys'] and self.cfg['hotkeys'][i]!=value:
@@ -255,7 +645,7 @@ class App(Panel):
 
     def change(self,key,value):
         self.cfg[key]=value
-        if self.device=='pointer' and key=='dwell':
+        if self.device in ('pointer','nano') and key=='dwell':
             with self.input_lock:
                 self.control.dwell_action='left' if value else 'none'
         if key=='classic':
@@ -287,7 +677,7 @@ class App(Panel):
             self.control.release()
             self.cfg = self.profiles[name]
             self.control=Controller(self.mouse,self.cfg,self.preview or self.trial)
-            if self.device=='pointer':
+            if self.device in ('pointer','nano'):
                 self.control.dwell_action='none'
         self.name=name
         self.profile.set(name)
@@ -327,9 +717,9 @@ class App(Panel):
                 self.note.set(tr('Import failed. ')+str(err))
 
     def toggle(self,key):
-        if self.device=='pointer' and key!='pause':
+        if self.device in ('pointer','nano') and key!='pause':
             return
-        if self.source and not self.preview and not self.trial:
+        if (self.source or self.smart_session) and not self.preview and not self.trial:
             with self.input_lock:
                 if key=='center':
                     self.control.center()
@@ -351,6 +741,8 @@ class App(Panel):
                   compound='left').pack(side='left',padx=self.px(10))
         self.compact={}
         for k in ('pause','center','precision','scroll'):
+            if self.device in ('pointer','nano') and k!='pause':
+                continue
             btn=self.button(wrap,LABEL[k],lambda key=k:self.toggle(key),k)
             btn.pack(side='left',padx=3)
             self.compact[k]=btn
@@ -425,7 +817,7 @@ class App(Panel):
             self.end_target()
 
     def begin(self,trial=False):
-        if self.preview or self.source or (trial and self.device=='pointer'):
+        if self.preview or self.source or (trial and self.device in ('pointer','nano')):
             return
         self.info.set(tr('Connecting…'))
         self.root.update_idletasks()
@@ -445,9 +837,11 @@ class App(Panel):
             self.last_data=self.epoch=self.sample=time.monotonic()
             self.frames=self.fps=0
             self.seen=False
-            if self.device=='pointer':
+            if self.device in ('pointer','nano'):
                 self.control.dwell_action='none'
-            if (self.cfg['dwell'] or self.device=='pointer') and not trial:
+                if self.device=='nano':
+                    self.run_nano('read')
+            if self.cfg['dwell'] and not trial:
                 self.bar()
             self.note.set(tr('Minimize or close to hide the window in the system tray. Tracking stays on.') if self.tray and self.tray.ready else tr('Tracking stays on when you minimize the window.'))
             def read(source,events):
@@ -536,7 +930,7 @@ class App(Panel):
                     if not self.trial and now-self.key_time>.012:
                         if hasattr(self.mouse,'poll'):
                             self.mouse.poll()
-                        c.keys(now,pointer_only=self.device=='pointer')
+                        c.keys(now,pointer_only=self.device in ('pointer','nano'))
                         self.key_time=now
                     self.last_data=stamp
                     self.frames+=1
@@ -546,7 +940,7 @@ class App(Panel):
                         previous=buttons
                     if not self.target:
                         previous=None
-                    if self.device=='pointer':
+                    if self.device in ('pointer','nano'):
                         c.observe_pointer(stamp)
                     elif self.trial:
                         self.count+=1
@@ -567,6 +961,7 @@ class App(Panel):
 
     def tick(self):
         now=time.monotonic()
+        self.sync_smart()
         if self.source:
             while self.target and not self.switch_events.empty():
                 self.target.sample(self.switch_events.get())
@@ -602,7 +997,7 @@ class App(Panel):
                 self.fps=round(self.frames/max(.001,now-getattr(self,'sample',self.epoch)))
                 self.frames=0
                 self.sample=now
-            status=(tr('Paused') if c.paused else tr('Active') if self.device=='pointer' else tr('Scroll') if c.scroll else tr('Precision') if c.precision else
+            status=(tr('Paused') if c.paused else tr('Active') if self.device in ('pointer','nano') else tr('Scroll') if c.scroll else tr('Precision') if c.precision else
                           tr('Tracking') if c.raw else tr('Searching') if not self.dots else tr('Waiting'))
             if self.info.get()!=status:
                 self.info.set(status)
@@ -642,13 +1037,21 @@ class App(Panel):
                 self.progress.pack(fill='x',pady=(self.px(5),0))
         else:
             self.progress.pack_forget()
-        state=(bool(self.source),bool(c.raw),self.fps,len(self.dots))
+        state=(bool(self.source),bool(c.raw),self.fps,len(self.dots),self.nano_active,
+               self.smart_status.get(),self.smart_strength,self.click_delay)
         if state!=getattr(self,'last_display',None):
             self.last_display=state
             self.live.configure(fg=MINT if self.source and c.raw else SUB)
             self.status.set((tr('%d fps    ·    %d %s')%(self.fps,len(self.dots),tr('dot') if len(self.dots)==1 else tr('dots'))) if self.source else 'USB    ·    SmartNav 4')
-            if self.device=='pointer':
+            if self.device=='nano':
+                speed=('%d%%' % self.nano_active[0]) if self.nano_active else '—'
+                self.status.set(tr('Speed')+'   '+speed+'\nSmartCU   '+self.smart_status.get()+
+                                (' · '+str(self.smart_strength) if self.smart_session else '')+
+                                '\n'+tr('Click assistance')+'   '+str(self.click_delay)+' ms')
+            elif self.device=='pointer':
                 self.status.set(tr('Dwell clicks only'))
+        if self.device in ('pointer','nano'):
+            return
         points=(bool(self.source),self.dots,self.cfg['min_area'],self.cfg['max_area'])
         if points==getattr(self,'last_points',None):
             return
@@ -661,14 +1064,22 @@ class App(Panel):
             kind='point' if self.cfg['min_area']<=a<=self.cfg['max_area'] else 'reject'
             v.create_image(px,py,image=self.art[kind],tags='live')
         if not self.dots:
-            v.create_text(w/2,h/2,text=tr('System pointer') if self.device=='pointer' else tr('Finding marker…') if self.source else tr('Camera idle'),
+            v.create_text(w/2,h/2,text=tr('System pointer') if self.device in ('pointer','nano') else tr('Finding marker…') if self.source else tr('Camera idle'),
                           fill=FG,font=self.face(14,True),tags='live')
 
     def close(self,restore=False):
         if self.closed:
             return
+        if self.nano_job_action in ('apply','off','login'):
+            self.root.after(100,lambda:self.close(restore))
+            return
         self.closed=True
         try:
+            self.stop_smart()
+            if getattr(self,'strength_timer',None):
+                self.save_smart_strength()
+            if getattr(self,'delay_timer',None):
+                self.save_click_delay()
             self.stop(restore and not self.preview)
         finally:
             if self.tray:
@@ -679,11 +1090,20 @@ class App(Panel):
 
 
 if __name__=='__main__':
+    login=WIN and '--login' in sys.argv
+    if login:
+        os.environ['HUGAMOUSE_INPUT']='nano'
     root=tk.Tk()
+    if login:
+        root.withdraw()
     try:
         app=App(root,'--preview' in sys.argv)
+        if login:
+            if not app.tray or not app.tray.ready:
+                root.deiconify()
+            root.after(250,app.login)
         if '--start' in sys.argv:
-            root.after(250,app.begin)
+            root.after(250,app.login if app.device=='nano' else app.begin)
         if '--trial' in sys.argv:
             root.after(250,lambda:app.begin(True))
         if '--click-test' in sys.argv:
