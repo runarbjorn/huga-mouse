@@ -6,8 +6,10 @@ import os
 import subprocess
 import threading
 import time
+import json
 
 from motion import SmartAxis
+from nano_scroll import HoldScroll, ScrollOptions
 
 
 EDGE = 64  # physical pixels
@@ -111,6 +113,7 @@ class ClickGuard:
 
 
 def run(parent_id, settings, stop, ready):
+    from windows import RelativeInput
     user = c.WinDLL('user32', use_last_error=True)
     kernel = c.WinDLL('kernel32', use_last_error=True)
     timer_resolution = c.WinDLL('winmm')
@@ -164,6 +167,26 @@ def run(parent_id, settings, stop, ready):
 
     smart = RelativeSmart()
     guard = ClickGuard()
+    scroll = HoldScroll()
+    release_flag = 0
+    release_after = 0.
+    def send(flag, data=0):
+        event=RelativeInput(flags=flag,data=data)
+        return user.SendInput(1,c.byref(event),c.sizeof(event))==1
+
+    def release_tap():
+        nonlocal release_flag
+        if release_flag and send(release_flag):
+            release_flag=0
+
+    def right_tap(now):
+        nonlocal release_flag,release_after
+        release_tap()
+        # The hook reports logical buttons, SendInput expects physical ones.
+        down=2 if user.GetSystemMetrics(23) else 8
+        if not release_flag and send(down):
+            release_flag=down<<1
+            release_after=now+.055
     failed = False
 
     WH_MOUSE_LL = 14
@@ -178,15 +201,41 @@ def run(parent_id, settings, stop, ready):
         nonlocal failed
         if code == 0 and not writing and not failed:
             now = time.monotonic()
+            event = c.cast(data, c.POINTER(Event)).contents
+            physical=not event.flags & 1 and event.extra & 0xffffff00 != 0xff515700
+            active=settings[0] and not stop.is_set() and now-last_tick<.08
+            if not active or not settings[2].enabled or scroll.expired(now):
+                scroll.cancel()
+            if physical and active and settings[2].enabled:
+                if message==0x204:
+                    smart.clear()
+                    guard.until=0
+                    scroll.begin(now,settings[2])
+                    return 1
+                if message==0x205 and scroll.options:
+                    smart.clear()
+                    if scroll.finish(now):
+                        right_tap(now)
+                    return 1
+                if message==0x201:
+                    scroll.cancel()
             if message != WM_MOUSEMOVE:
                 smart.clear()
                 guard.button(message,now,settings[1] if settings[0] else 0)
-            elif settings[0] and not stop.is_set() and now-last_tick < .08:
-                event = c.cast(data, c.POINTER(Event)).contents
+            elif active:
                 if filter_move(message, event.flags, event.extra):
                     try:
                         position=cursor()
                         proposed=(event.point.x,event.point.y)
+                        if scroll.options:
+                            dx,dy=scroll.move(now,proposed[0]-position[0],proposed[1]-position[1])
+                            if dx:
+                                send(0x1000,120*dx)
+                            if dy:
+                                send(0x0800,120*dy)
+                            return 1
+                        if release_flag:
+                            return 1
                         if settings[1] and guard.holds(now,position,proposed,screens):
                             return 1
                         if smart.accept(position,proposed,screens,now):
@@ -220,6 +269,12 @@ def run(parent_id, settings, stop, ready):
                 user.DispatchMessageW(c.byref(msg))
                 continue
             now=time.monotonic()
+            if release_flag and now>=release_after:
+                release_tap()
+                if release_flag:
+                    raise OSError('Could not release the secondary button')
+            if scroll.expired(now) or not settings[0] or not settings[2].enabled:
+                scroll.cancel()
             if now-last_tick>.08:
                 smart.release(now)
             last_tick=now
@@ -257,6 +312,7 @@ def run(parent_id, settings, stop, ready):
     finally:
         if hook:
             user.UnhookWindowsHookEx(hook)
+        release_tap()
         if timer:
             user.KillTimer(None, timer)
         if high_resolution:
@@ -266,9 +322,9 @@ def run(parent_id, settings, stop, ready):
 
 class Session:
     """Own one filter at a time. Keep the input hook independent of the Tk loop."""
-    def __init__(self, strength, delay=0):
+    def __init__(self, strength, delay=0, scroll=ScrollOptions()):
         self.proc = subprocess.Popen(
-            [sys.executable, '-B', '-E', __file__, str(os.getpid()), str(strength),str(delay)],
+            [sys.executable, '-B', '-E', __file__, str(os.getpid()), str(strength),str(delay),scroll.encode()],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW)
         self.ready = threading.Event()
@@ -280,8 +336,8 @@ class Session:
             if pipe.readline().strip() == b'ready':
                 self.ready.set()
 
-    def update(self, strength, delay=0):
-        self.proc.stdin.write(('%d %d\n' % (strength,delay)).encode('ascii'))
+    def update(self, strength, delay=0, scroll=ScrollOptions()):
+        self.proc.stdin.write(('%d %d %s\n' % (strength,delay,scroll.encode())).encode('ascii'))
         self.proc.stdin.flush()
 
     def close(self):
@@ -296,8 +352,8 @@ class Session:
             self.proc.wait(timeout=1)
 
 
-def serve(parent, strength, delay):
-    settings=[strength,delay]
+def serve(parent, strength, delay, scroll):
+    settings=[strength,delay,scroll]
     stop, ready=threading.Event(), threading.Event()
     worker=threading.Thread(target=run,args=(parent,settings,stop,ready),daemon=True)
     worker.start()
@@ -307,9 +363,10 @@ def serve(parent, strength, delay):
     def receive():
         try:
             for line in sys.stdin:
-                value,hold=map(int,line.split())
+                raw_value,raw_hold,raw_scroll=line.split(maxsplit=2)
+                value,hold=int(raw_value),int(raw_hold)
                 if (value==0 or 10<=value<=120) and 0<=hold<=500:
-                    settings[:]=[value,hold]
+                    settings[:]=[value,hold,ScrollOptions(**json.loads(raw_scroll))]
         finally:
             stop.set()
     threading.Thread(target=receive,daemon=True).start()
@@ -318,4 +375,4 @@ def serve(parent, strength, delay):
 
 
 if __name__=='__main__':
-    serve(int(sys.argv[1]),int(sys.argv[2]),int(sys.argv[3]))
+    serve(int(sys.argv[1]),int(sys.argv[2]),int(sys.argv[3]),ScrollOptions(**json.loads(sys.argv[4])))

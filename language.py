@@ -9,6 +9,17 @@ def tr(message):
 
 
 IS = {
+    'Hold to scroll': 'Halda inni til að skruna',
+    'Hold the right button to scroll': 'Halda hægri hnappi inni til að skruna',
+    'Hold time': 'Bið áður en skrun hefst',
+    'Scroll sensitivity': 'Skrunnæmi',
+    'Direction': 'Stefna',
+    'Both axes': 'Allar fjórar áttir',
+    'Vertical only': 'Aðeins upp og niður',
+    'Horizontal only': 'Aðeins til hliðanna',
+    'Reverse up/down': 'Víxla upp og niður',
+    'Reverse left/right': 'Víxla hægri og vinstri',
+    'With SmartCU on, tap for a right click. Hold and move to scroll. Release to stop. Dwell settings are under Behavior.': 'Með SmartCU virkt gefur stutt ýting hægrismell. Haltu inni og hreyfðu höfuðið til að skruna. Slepptu til að stöðva. Sjálfvirkir smellir eru undir Hegðun.',
     'Devices': 'Tæki',
     'Speed': 'Hraði',
     'Select Apply and save to change the speed.': 'Veldu „Virkja og vista“ til að breyta hraðanum.',

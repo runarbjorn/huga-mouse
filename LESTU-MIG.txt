@@ -24,13 +24,26 @@ Uppsetning fyrir HeadMouse Nano
    Styrkur SmartCU breytist strax og vistast sjálfkrafa.
 5. Undir Smellir (Clicks) geturðu valið bið fyrir drag frá 0 til 500 ms.
    0 slekkur á smellihjálp. Til að draga heldurðu inni lengur en biðin segir til um.
-   Sjálfvirkir smellir eru sjálfstæð stilling.
+   Sjálfvirkir smellir eru undir Hegðun (Behavior) þegar Nano er valin.
    Prófaðu báða rofa á bláa prófunarskjánum. Lengdu biðina ef stuttur
    smellur verður að dragi. Styttu hana ef erfitt er að byrja að draga.
 6. Undir Tæki (Devices) má velja Ræsa við innskráningu í Windows
    (Start at Windows sign-in). Slökktu þar á sjálfræsingu áður en þú flytur möppuna.
 
-Hraðinn gildir fyrir Nano. SmartCU og smellihjálp geta haft áhrif á aðrar mýs.
+Skrun með hægri hnappi
+
+Kveiktu á SmartCU og veldu Smellir → Halda hægri hnappi inni til að skruna.
+Stutt ýting gefur hægrismell. Haltu inni í 200 ms og hreyfðu höfuðið til að
+skruna. Slepptu til að hætta. Eftir skrun opnast engin hægrismellsvalmynd.
+Þú getur stillt biðina frá 100 til 1000 ms, valið næmi frá 1 til 10, valið
+áttir og snúið hvorri stefnu við. Lárétt skrun krefst efnis sem hægt er
+að skruna til hliðanna. Bið fyrir drag er sjálfstæð stilling.
+
+Slökktu á skruni með hægri hnappi til að geta dregið með honum aftur.
+Ef sama aðgerð er virk í X-Mouse skaltu nota eina vörpun í einu.
+HugaMús breytir ekki stillingum X-Mouse.
+
+Hraðinn gildir fyrir Nano. SmartCU, skrun og smellihjálp geta haft áhrif á aðrar mýs.
 Windows sér um ferðina yfir skjábrúnir. Slökktu á SmartCU undir Hreyfing til að
 nota mýkingu Raw Accel í staðinn. Nota Windows-hreyfingu (Use Windows movement)
 tekur hraðastillinguna af og stöðvar síuna.

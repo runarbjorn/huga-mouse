@@ -19,6 +19,8 @@ if WIN:
     import windows as platform
     import nano_motion
     import nano_smart
+    from nano_scroll import ScrollOptions
+    from dataclasses import replace
 else:
     import x11 as platform
 
@@ -60,6 +62,9 @@ class App(Panel):
         self.smart_sent=None
         self.click_delay=0
         self.delay_sent=None
+        self.scroll_options=ScrollOptions.load(profiles.BASE) if WIN else None
+        self.scroll_sent=None
+        self.scroll_timer=None
         self.restore_attempts=0
         self.smart_status=tk.StringVar(value=tr('Off'))
         self.smart_pending=False
@@ -347,7 +352,8 @@ class App(Panel):
         self.nano_values=active
         self.smart_sent=0 if self.control.paused else self.smart_strength
         self.delay_sent=self.click_delay
-        self.smart_session=nano_smart.Session(self.smart_sent,self.delay_sent)
+        self.scroll_sent=self.scroll_options
+        self.smart_session=nano_smart.Session(self.smart_sent,self.delay_sent,self.scroll_sent)
         self.smart_status.set(tr('Starting…'))
         self.update_nano_buttons()
 
@@ -359,8 +365,9 @@ class App(Panel):
             if session.proc.poll() is not None or (not session.ready.is_set() and time.monotonic()-session.started>4):
                 raise OSError(tr('SmartCU stopped. You can turn it on again.'))
             strength=0 if self.control.paused else self.smart_strength
-            if strength!=self.smart_sent or self.click_delay!=self.delay_sent:
-                session.update(strength,self.click_delay)
+            if (strength,self.click_delay,self.scroll_options)!=(self.smart_sent,self.delay_sent,self.scroll_sent):
+                session.update(strength,self.click_delay,self.scroll_options)
+                self.scroll_sent=self.scroll_options
                 self.smart_sent=strength
                 self.delay_sent=self.click_delay
             if session.ready.is_set():
@@ -509,6 +516,51 @@ class App(Panel):
         self.combo(row,{i:str(i)+'°' for i in range(0,360,90)},self.cfg['rotation'],lambda v:self.change('rotation',v),7)
         self.check('absolute',tr('Absolute positioning'))
         self.help(tr('With absolute positioning off, movement starts at the current pointer location. Select “Center pointer” to reset the center.'))
+    def build_dwell(self):
+        self.section(tr('Dwell clicks'))
+        self.check('dwell',tr('Click automatically when the pointer stops'))
+        self.slider('delay',tr('Dwell time'),350,4000,' ms')
+        self.slider('radius',tr('Movement tolerance'),2,80,' px')
+        self.check('sound',tr('Play a sound on dwell click'))
+        self.help(tr('Choose an action on the dwell toolbar. To drag, dwell once to pick up and again to drop. Pause releases held buttons.'))
+
+    def set_scroll_option(self,key,value):
+        self.scroll_options=replace(self.scroll_options,**{key:value})
+        self.sync_smart()
+        if self.scroll_timer:
+            self.root.after_cancel(self.scroll_timer)
+        self.scroll_timer=self.root.after(250,self.save_scroll_options)
+
+    def save_scroll_options(self):
+        self.scroll_timer=None
+        try:
+            self.scroll_options.save(profiles.BASE)
+        except OSError as error:
+            self.note.set(str(error))
+
+    def build_hold_scroll(self):
+        cfg=self.scroll_options
+        self.section(tr('Hold to scroll'))
+        def switch(row,key,label):
+            v=self.vars['scroll_'+key]=tk.BooleanVar(value=getattr(cfg,key))
+            b=ttk.Checkbutton(row,text=tr(label)+'   ',variable=v,
+                              command=lambda:self.set_scroll_option(key,v.get()))
+            b.pack(side='left',expand=True,fill='x',padx=self.px(3))
+            return b
+        self.scroll_switch=switch(self.row(),'enabled','Hold the right button to scroll')
+        self.slider('scroll_hold',tr('Hold time'),100,1000,' ms',initial=cfg.hold_ms,
+                    on_change=lambda v:self.set_scroll_option('hold_ms',v))
+        self.slider('scroll_speed',tr('Scroll sensitivity'),1,10,initial=cfg.sensitivity,
+                    on_change=lambda v:self.set_scroll_option('sensitivity',v))
+        row=self.row()
+        self.text(row,tr('Direction')).pack(side='left')
+        self.axis_box=self.combo(row,{0:tr('Both axes'),1:tr('Vertical only'),2:tr('Horizontal only')},
+                                 cfg.axes,lambda v:self.set_scroll_option('axes',v),21)
+        row=self.row()
+        switch(row,'reverse_y','Reverse up/down')
+        switch(row,'reverse_x','Reverse left/right')
+        self.help(tr('With SmartCU on, tap for a right click. Hold and move to scroll. Release to stop. Dwell settings are under Behavior.'))
+
     def build_clicks_and_settings(self):
         classic=self.cfg['classic']
         if WIN and self.device=='nano' and nano_motion.HELPER.is_file():
@@ -526,12 +578,10 @@ class App(Panel):
             self.check('release_click',tr('Click on release'))
             self.check('assist',tr('Briefly hold the pointer still after a click'))
         ttk.Button(self.row(),text=tr('Test clicks on a blue screen · 25 s'),command=self.click_test).pack(anchor='w')
-        self.section(tr('Dwell clicks'))
-        self.check('dwell',tr('Click automatically when the pointer stops'))
-        self.slider('delay',tr('Dwell time'),350,4000,' ms')
-        self.slider('radius',tr('Movement tolerance'),2,80,' px')
-        self.check('sound',tr('Play a sound on dwell click'))
-        self.help(tr('Choose an action on the dwell toolbar. To drag, dwell once to pick up and again to drop. Pause releases held buttons.'))
+        if self.device=='nano' and nano_motion.HELPER.is_file():
+            self.build_hold_scroll()
+        else:
+            self.build_dwell()
         self.page(tr('Shortcuts'))
         self.section(tr('Keyboard'))
         for i,key in enumerate(KEYS):
@@ -544,6 +594,8 @@ class App(Panel):
             ttk.Checkbutton(row,text=tr('Toggle'),variable=v,command=lambda j=i,var=v:self.binding(j,var.get(),True)).pack(side='left')
         self.help(tr('Toggle switches the action on or off with each press. Otherwise, hold the key down. Other apps may also receive these keys.'))
         self.page(tr('Behavior'))
+        if self.device=='nano' and nano_motion.HELPER.is_file():
+            self.build_dwell()
         self.section(tr('Automatic pauses'))
         if self.device in ('pointer','nano'):
             self.slider('typing',tr('Pause dwell after typing'),0,2500,' ms')
@@ -1080,6 +1132,8 @@ class App(Panel):
                 self.save_smart_strength()
             if getattr(self,'delay_timer',None):
                 self.save_click_delay()
+            if self.scroll_timer:
+                self.save_scroll_options()
             self.stop(restore and not self.preview)
         finally:
             if self.tray:
