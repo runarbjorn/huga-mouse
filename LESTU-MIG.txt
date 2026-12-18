@@ -1,6 +1,17 @@
 HugaMús fyrir Windows x64
 ==========================
 
+Sama forrit fyrir SmartNav 4 og HeadMouse Nano
+
+Veldu tæki undir Tæki → Inntakstæki á hvorri tölvu. Stillingarnar eru
+geymdar á þeirri tölvu sem þú ert að nota.
+
+Veldu Stillingar → Leita að uppfærslum. HugaMús leitar aðeins þegar
+þú biður um það. Veldu Uppfæra ef hnappurinn birtist. Þú getur haldið
+áfram að nota músina og valið Hætta í HugaMús og opnað aftur þegar hentar.
+X felur aðeins gluggann. Undirritaða Windows-útgáfan þarf nýjan
+undirritaðan pakka. Þróunareintök og breyttar skrár eru látin í friði.
+
 Uppsetning fyrir HeadMouse Nano
 
 1. Afþjappaðu allri möppunni þar sem þú ætlar að geyma forritið.

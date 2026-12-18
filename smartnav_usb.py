@@ -162,7 +162,9 @@ def decode(data):
         p[0] += n*(x+end)/4
         p[1] += n*y
         p[2] += n
-    return (data[0]&3)<<2, [(x/n,y/n,n/2) for x,y,n in totals.values()]
+    # Active-low USB bit 0 is the bridge's switch 2, bit 1 is switch 1.
+    switches = ((data[0] & 1) << 3) | ((data[0] & 2) << 1)
+    return switches, [(x/n,y/n,n/2) for x,y,n in totals.values()]
 
 
 class Source:
@@ -248,6 +250,8 @@ class Source:
             raise IOError(tr('Camera is not ready'))
         self.send(0x19,3,15,0,0)
         self.send(0x14,0)
+        # Green status indicator. The IR setting is controlled independently.
+        self.send(0x10,0x20,0x20)
 
     def command(self, msg):
         if msg in ('on','off'):

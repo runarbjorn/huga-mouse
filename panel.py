@@ -57,6 +57,10 @@ class Panel:
         style.configure('Side.TFrame',background=SIDE)
         style.configure('TSeparator',background=LINE)
         style.configure('TProgressbar',background=MINT,troughcolor=FIELD,borderwidth=0)
+        style.configure('Click.TNotebook',background=BG,borderwidth=0)
+        style.configure('Click.TNotebook.Tab',padding=(self.px(14),self.px(8)),background=FIELD,foreground=FG)
+        style.map('Click.TNotebook.Tab',background=[('selected',MINT),('active',LINE)],
+                  foreground=[('selected',BG)])
         style.layout('Pages.TNotebook',[('null',{'sticky':'nswe'})])
         style.layout('Pages.TNotebook.Tab',[])
         style.configure('Pages.TNotebook',borderwidth=0,background=BG,tabmargins=0)
@@ -239,24 +243,36 @@ class Panel:
 
     def update_runbox(self):
         running=bool(self.source)
-        state=running,self.device
+        state=running,self.device,self.cfg['pointer_assist']
         if state==self.run_state:
             return
         self.run_state=state
-        pointer=self.device in ('pointer','nano')
+        pointer=self.device=='pointer'
+        nano=self.device=='nano'
+        pointer_only=pointer or nano
         legacy=self.device=='legacy'
+        previous=self.mode_buttons['pause']
         for key in ('center','precision','scroll'):
             button=self.mode_buttons[key]
-            if pointer:
+            if nano or (pointer and key!='precision'):
                 button.pack_forget()
-            elif not button.winfo_manager():
-                button.pack(fill='x',pady=(self.px(6),0))
-        if pointer:
+                continue
+            button.state(['disabled'] if pointer and not self.cfg['pointer_assist'] else ['!disabled'])
+            if not button.winfo_manager():
+                button.pack(after=previous,fill='x',pady=(self.px(6),0))
+            previous=button
+        if pointer_only:
             self.view.pack_forget()
         elif not self.view.winfo_manager():
             self.view.pack(before=self.monitor_status)
-        self.device_title.configure(text='  '+('HeadMouse Nano' if self.device=='nano' else tr('Pointer') if pointer else 'SmartNav 4'))
-        text=tr('Start dwell controls') if pointer else tr('Take over from SmartNAV') if legacy else tr('Start tracking')
+        self.device_title.configure(text='  '+('HeadMouse Nano' if nano else tr('Pointer') if pointer else 'SmartNav 4'))
+        text=tr('Start tracking')
+        if pointer:
+            text=tr('Start pointer controls')
+        elif nano:
+            text=tr('Start dwell controls')
+        elif legacy:
+            text=tr('Take over from SmartNAV')
         self.start.configure(text='   '+text)
         back=legacy and self.can_restore
         self.exit_button.configure(text='   '+(tr('Back to SmartNAV') if back else tr('Quit Huga Mouse')),
@@ -277,7 +293,7 @@ class Panel:
             self.hide_button.pack(fill='x')
         else:
             self.start.pack(fill='x')
-            if not pointer:
+            if not pointer_only:
                 self.try_button.pack(fill='x',pady=(self.px(7),0))
 
     def page(self,name):

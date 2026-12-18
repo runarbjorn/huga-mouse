@@ -10,7 +10,7 @@ def choices(legacy=False):
     options={'usb':tr('Direct USB · SmartNav 4')}
     if legacy:
         options['legacy']=tr('SmartNAV compatibility')
-    options['pointer']=tr('System pointer · dwell clicks')
+    options['pointer']=tr('System pointer · speed and clicks')
     if os.name=='nt':
         options['nano']='HeadMouse Nano · SmartCU'
     return options
@@ -25,12 +25,12 @@ def preferred(legacy=False):
 
 
 class PointerClock:
-    """Only schedule dwell checks. The OS already owns the HID pointer and clicks."""
+    """Sample only the OS pointer, without claiming any physical HID interface."""
     def __init__(self):
         self.stop=threading.Event()
 
     def frames(self):
-        while not self.stop.wait(.02):
+        while not self.stop.wait(.008):
             yield 12, []
 
     def command(self,msg):

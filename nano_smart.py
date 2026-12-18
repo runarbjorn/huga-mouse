@@ -323,8 +323,13 @@ def run(parent_id, settings, stop, ready):
 class Session:
     """Own one filter at a time. Keep the input hook independent of the Tk loop."""
     def __init__(self, strength, delay=0, scroll=ScrollOptions()):
+        args = [str(os.getpid()), str(strength), str(delay), scroll.encode()]
+        if getattr(sys, 'frozen', False):
+            command = [sys.executable, '--nano-smart-worker', *args]
+        else:
+            command = [sys.executable, '-B', '-E', __file__, *args]
         self.proc = subprocess.Popen(
-            [sys.executable, '-B', '-E', __file__, str(os.getpid()), str(strength),str(delay),scroll.encode()],
+            command,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW)
         self.ready = threading.Event()
@@ -352,7 +357,7 @@ class Session:
             self.proc.wait(timeout=1)
 
 
-def serve(parent, strength, delay, scroll):
+def serve(parent, strength, delay, scroll, stdin, stdout):
     settings=[strength,delay,scroll]
     stop, ready=threading.Event(), threading.Event()
     worker=threading.Thread(target=run,args=(parent,settings,stop,ready),daemon=True)
@@ -362,7 +367,7 @@ def serve(parent, strength, delay, scroll):
         return
     def receive():
         try:
-            for line in sys.stdin:
+            for line in stdin:
                 raw_value,raw_hold,raw_scroll=line.split(maxsplit=2)
                 value,hold=int(raw_value),int(raw_hold)
                 if (value==0 or 10<=value<=120) and 0<=hold<=500:
@@ -370,9 +375,14 @@ def serve(parent, strength, delay, scroll):
         finally:
             stop.set()
     threading.Thread(target=receive,daemon=True).start()
-    print('ready',flush=True)
+    print('ready',file=stdout,flush=True)
     worker.join()
 
 
+def worker(args, stdin, stdout):
+    parent, strength, delay, scroll = args
+    serve(int(parent), int(strength), int(delay), ScrollOptions(**json.loads(scroll)), stdin, stdout)
+
+
 if __name__=='__main__':
-    serve(int(sys.argv[1]),int(sys.argv[2]),int(sys.argv[3]),ScrollOptions(**json.loads(sys.argv[4])))
+    worker(sys.argv[1:], sys.stdin, sys.stdout)

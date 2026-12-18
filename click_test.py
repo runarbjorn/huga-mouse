@@ -64,6 +64,10 @@ class Target:
         label(.13,tr('Huga Mouse    /    Click test'),19,'#85ded6')
         label(.28,tr('Click the left button, then the right button.'),21)
         label(.36,tr('Click anywhere in the blue area.'),15,'#bad4dc')
+        if self.app.device!='pointer':
+            tracking=bool(self.app.control.raw)
+            label(.70,tr('Marker visible') if tracking else tr('Finding marker…'),
+                  15,'#79ebcb' if tracking else '#ffce84')
         for x,key,title in ((.29,'left',tr('Left')),(.50,'middle',tr('Middle')),(.71,'right',tr('Right'))):
             v.create_text(w*x,h*.50,text=title,font=(self.app.font,18),fill='white')
             v.create_text(w*x,h*.60,text=tr('Down') if key in self.pressed else self.result[key],

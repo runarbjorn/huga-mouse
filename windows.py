@@ -1,4 +1,5 @@
 from language import tr
+from motion import DesktopUnavailable
 import ctypes as c
 from ctypes import wintypes as w
 import os
@@ -12,9 +13,20 @@ U.SetProcessDPIAware()
 K.OpenProcess.restype = w.HANDLE
 K.QueryFullProcessImageNameW.argtypes = (w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD))
 K.CloseHandle.argtypes = (w.HANDLE,)
-SN = Path(os.environ.get('ProgramFiles(x86)',os.environ['ProgramFiles'])) / "NaturalPoint/SmartNav/SmartNAV.exe"
 BRIDGE = Path(__file__).resolve().with_name("Camera.exe")
 CALLBACK = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+
+
+def program_files():
+    shell = c.WinDLL('shell32')
+    path = c.create_unicode_buffer(260)
+    for folder in (0x2a, 0x26):  # Program Files (x86), then Program Files
+        if shell.SHGetFolderPathW(None, folder, None, 0, path) == 0:
+            return Path(path.value)
+    raise OSError(tr('Could not locate Program Files'))
+
+
+SN = program_files() / 'NaturalPoint/SmartNav/SmartNAV.exe'
 
 
 def vendor():
@@ -64,10 +76,8 @@ def restore():
     if not SN.is_file():
         return
     if not vendor():
-        shell = c.WinDLL("shell32")
-        result = shell.ShellExecuteW(None, "open", str(SN), None, str(SN.parent), 1)
-        if result <= 32:
-            raise RuntimeError(tr('Could not start SmartNAV (%s)') % result)
+        subprocess.Popen([str(SN)], cwd=SN.parent, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(60):
             if vendor():
                 return
@@ -99,19 +109,34 @@ class Mouse:
         self.bounds = tuple(U.GetSystemMetrics(i) for i in (76, 77, 78, 79))
         self.logical_size = logical_size()
         self.button_flags = {}
+        self.pending_up = set()
+
+    def send(self, event):
+        if U.SendInput(1, c.byref(event), c.sizeof(event)) != 1:
+            raise DesktopUnavailable(tr('The system did not accept the movement'))
+        return True
 
     def relative(self,dx,dy):
         event = RelativeInput(dx=dx,dy=dy,flags=1)
-        return U.SendInput(1,c.byref(event),c.sizeof(event))==1
+        return self.send(event)
 
     def pos(self):
         p = w.POINT()
         if not U.GetCursorPos(c.byref(p)):
-            raise OSError(tr('Pointer unavailable'))
+            raise DesktopUnavailable(tr('Pointer unavailable'))
         return p.x, p.y
 
     def move(self, x, y):
-        return bool(U.SetCursorPos(round(x), round(y)))
+        if not U.SetCursorPos(round(x), round(y)):
+            raise DesktopUnavailable(tr('Pointer unavailable'))
+        return True
+
+    def resume_output(self):
+        self.pos()
+        for key in tuple(self.pending_up):
+            self.button(key, False)
+        if self.pending_up:
+            raise DesktopUnavailable(tr('Pointer unavailable'))
 
     def button(self, key, down):
         if down and self.test_canvas is not None:
@@ -119,17 +144,27 @@ class Mouse:
             if U.WindowFromPoint(w.POINT(*self.pos())) != self.test_canvas:
                 return
         if down:
-            flags = {'left': 2, 'right': 8, 'middle': 32}[key]
-            if key != 'middle' and U.GetSystemMetrics(23):  # SM_SWAPBUTTON
-                flags = 8 if key == 'left' else 2
+            flags = self.button_flags.get(key)
+            if not flags:
+                flags = {'left': 2, 'right': 8, 'middle': 32}[key]
+                if key != 'middle' and U.GetSystemMetrics(23):  # SM_SWAPBUTTON
+                    flags = 8 if key == 'left' else 2
+            self.send(RelativeInput(flags=flags))
             self.button_flags[key] = flags
-        else:
-            flags = self.button_flags.pop(key, 0) << 1
-        if flags:
-            U.mouse_event(flags, 0, 0, 0, 0)
+            return
+        flags = self.button_flags.get(key)
+        if not flags:
+            return
+        try:
+            self.send(RelativeInput(flags=flags << 1))
+        except DesktopUnavailable:
+            self.pending_up.add(key)
+            return
+        self.button_flags.pop(key)
+        self.pending_up.discard(key)
 
     def scroll(self, step):
-        U.mouse_event(0x800, 0, 0, step*120, 0)
+        self.send(RelativeInput(flags=0x800, data=step*120))
 
     def key(self, code):
         return bool(U.GetAsyncKeyState(code) & 0x8000)

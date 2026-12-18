@@ -121,6 +121,7 @@ class Tests(unittest.TestCase):
         return app,send,frames,worker
 
     def test_release_while_ui_blocked(self):
+        self.cfg['assist']=False
         app,send,frames,worker=self.start_input_without_window()
         released=threading.Event()
         def button(name,down):
@@ -144,6 +145,83 @@ class Tests(unittest.TestCase):
         worker.join(1)
         self.assertIsInstance(app.input_error,OSError)
         self.assertEqual(self.m.events,[('right',True),('right',False)])
+
+    def test_locked_desktop_keeps_reader_and_discards_stale_presses(self):
+        from motion import DesktopUnavailable
+        locked=threading.Event()
+        def unavailable():
+            locked.set()
+            raise DesktopUnavailable()
+        self.m.resume_output=unavailable
+        app,send,frames,worker=self.start_input_without_window()
+        with app.input_lock:
+            self.c.last_switch=12
+            self.c.hold('sw2','left',True,0)
+            self.m.pos=unavailable
+        send(4)
+        self.assertTrue(locked.wait(1))
+        with app.input_lock:
+            self.assertTrue(app.desktop_wait)
+            self.assertFalse(self.c.held)
+            self.assertIsNone(self.c.last_switch)
+            self.m.pos=lambda:self.m.cursor
+            self.m.resume_output=self.m.pos
+        resumed=threading.Event()
+        button=self.m.button
+        def clicked(key,down):
+            button(key,down)
+            if key=='right' and not down:
+                resumed.set()
+        self.m.button=clicked
+        for state in (4,12,8,12):
+            send(state)
+        self.assertTrue(resumed.wait(1))
+        self.assertIsNone(app.input_error)
+        self.assertTrue(worker.is_alive())
+        self.assertEqual(self.m.events,[('left',True),('left',False),('right',True),('right',False)])
+
+    def test_retry_delays_pause_and_cancellation(self):
+        from hugamus import App
+        from unittest.mock import Mock
+        app=App.__new__(App)
+        for key in ('root','start','try_button','info','note'):
+            setattr(app,key,Mock())
+        app.worker=app.target=app.retry_id=None
+        app.closed=app.trial=app.return_to_vendor=app.resume_paused=False
+        app.recover=True
+        app.retry_delay=1
+        app.control=self.c
+        app.control.paused=True
+        app.source=Mock()
+        app.device='usb'
+        app.begin=Mock()
+        for ms in (1000,2000,4000,8000,15000,15000):
+            app.failed(TimeoutError(),retry=True)
+            self.assertTrue(app.resume_paused)
+            app.root.after.assert_called_with(ms,app.reconnect)
+            app.reconnect()
+            app.begin.assert_called_with(retrying=True)
+        app.failed(TimeoutError(),retry=True)
+        app.stop()
+        app.root.after_cancel.assert_called_once()
+        app.begin.reset_mock()
+        app.reconnect()
+        app.begin.assert_not_called()
+
+    def test_retry_yields_to_explicit_vendor_start(self):
+        from hugamus import App,platform
+        from unittest.mock import Mock
+        app=App.__new__(App)
+        app.closed=False
+        app.source=None
+        app.device='legacy'
+        app.recover=True
+        app.note=Mock()
+        app.begin=Mock()
+        with patch.object(platform,'vendor',return_value=[1],create=True):
+            app.reconnect()
+        self.assertFalse(app.recover)
+        app.begin.assert_not_called()
 
     def test_rotation(self):
         self.cfg['rotation']=90
@@ -176,6 +254,83 @@ class Tests(unittest.TestCase):
         self.frame(.01,300)
         self.frame(.02,310)
         self.assertEqual(self.frame(.03),(900,500))
+
+    def test_guard_release_and_resume(self):
+        self.frame(.01,318,switch=4)
+        self.frame(.10,316,switch=4)
+        self.frame(.12,315)
+        self.frame(.21,314)
+        self.frame(.29,313)
+        self.assertEqual(self.m.pos(),(900,500))
+        self.assertEqual(self.m.events,[('left',True),('left',False)])
+        self.assertEqual(self.frame(.31,312),(911,500))
+
+    def test_guard_tolerance_and_drag(self):
+        for absolute in (True,False):
+            self.setUp()
+            self.cfg.update(absolute=absolute,speed_x=1)
+            self.frame(.01,315,switch=4)
+            self.frame(.11,310,switch=4)
+            for i,x in enumerate((307,310,305,302)):
+                self.frame(.17+i*.01,x,switch=4)
+                self.assertEqual(self.m.pos(),(900,500))
+            self.frame(.22,300,switch=4)
+            self.assertEqual(self.m.pos(),(902,500))
+            self.frame(.23,301,switch=4)
+            self.assertEqual(self.m.pos(),(901,500))
+            self.frame(.24,301)
+            self.assertEqual(self.m.events,[('left',True),('left',False)])
+
+    def test_guard_after_travel(self):
+        for classic in (False,True):
+            self.setUp()
+            self.cfg.update(classic=classic,absolute=True,smooth=120)
+            self.c.reset()
+            self.frame(0)
+            self.frame(.01,310)
+            start=self.m.pos()
+            self.assertNotEqual(start,(900,500))
+            for t in (.02,.12,.18,.25):
+                self.frame(t,308,switch=4)
+                self.assertEqual(self.m.pos(),start)
+
+    def test_smart_guard(self):
+        for absolute in (True,False):
+            self.setUp()
+            self.cfg.update(classic=True,absolute=absolute,smooth=120)
+            self.m.relative=lambda x,y:self.m.move(self.m.pos()[0]+x,self.m.pos()[1]+y)
+            self.c.reset()
+            self.frame(0)
+            for t,x in ((.01,318),(.10,316),(.15,315),(.17,314.8),(.18,314.8)):
+                self.frame(t,x,switch=4)
+                self.assertEqual(self.m.pos(),(900,500))
+            self.frame(.20,311,switch=4)
+            self.assertGreater(self.m.pos()[0],900)
+            self.c.update(.21,12,[])
+            self.assertEqual(self.m.events,[('left',True),('left',False)])
+            self.assertIsNone(self.c.guard_until)
+
+    def test_no_guard_for_other_buttons_or_explicit_drag(self):
+        self.frame(.01,319,switch=8)
+        self.assertEqual(self.m.pos(),(911,500))
+        self.frame(.02,319)
+        self.c.action('drag',True,.3,'manual')
+        self.frame(.3,319)
+        self.frame(.31,318)
+        self.assertEqual(self.m.pos(),(922,500))
+
+    def test_zero_delays(self):
+        self.cfg.update(press_ms=0,drag_px=0,after_ms=0)
+        self.assertEqual(self.frame(.01,319,switch=4),(911,500))
+        self.assertEqual(self.frame(.02,318),(922,500))
+
+    def test_guard_profiles(self):
+        old=profiles.clean({'assist':False})
+        self.assertFalse(old['assist'])
+        keys=('press_ms','drag_px','after_ms')
+        self.assertEqual([old[k] for k in keys],[150,8,180])
+        cfg=profiles.clean(dict(press_ms=501,drag_px=31,after_ms=501))
+        self.assertEqual([cfg[k] for k in keys],[500,30,500])
 
     def test_clicks(self):
         self.frame(.01,switch=4)
@@ -227,6 +382,7 @@ class Tests(unittest.TestCase):
 
     def test_profile(self):
         with tempfile.TemporaryDirectory() as path,patch.object(profiles,'BASE',Path(path)),patch.object(profiles,'FILE',Path(path)/'test.json'):
+            self.cfg.update(press_ms=70,drag_px=12,after_ms=20)
             profiles.save('Mín',{'Mín':self.cfg})
             self.assertEqual(profiles.read(),('Mín',{'Mín':self.cfg}))
 
@@ -251,7 +407,7 @@ class Tests(unittest.TestCase):
         s.send=lambda *args:packets.append(bytes(args))
         s.request=lambda cmd,tag:bytes([7,tag,0,1,0,0,2])
         s.start(b'')
-        self.assertEqual(packets[-1],b'\x14\x00')
+        self.assertEqual(packets[-2:],[b'\x14\x00', b'\x10\x20\x20'])
         self.assertNotIn(b'\x1b',packets)
 
 
