@@ -1,5 +1,7 @@
 import os
 import queue
+import subprocess
+import sys
 import threading
 import unittest
 from unittest.mock import patch
@@ -42,3 +44,51 @@ class InputLatency(unittest.TestCase):
         thread.join()
         self.assertEqual(observed,[(True,1)])
         self.assertEqual(priority(),before)
+
+
+@unittest.skipUnless(os.name == 'nt', 'Windows camera bridge')
+class CameraTransport(unittest.TestCase):
+    def test_priority_buffering_switches_and_command_flush(self):
+        # Stand in for Camera.exe. The child will not write a frame until it
+        # receives a command, and will not close stdout until it receives stop.
+        import io
+        import windows
+        child = """
+import sys
+for command in sys.stdin:
+    if command.strip() == 'stop':
+        break
+    if command.strip() == 'on':
+        print('12 320.0 240.0 50.0', flush=True)
+    else:
+        print('4 321.0 240.0 50.0\\n12', flush=True)
+"""
+        spawn = subprocess.Popen
+        def synthetic(argv, **options):
+            self.assertEqual(argv, [str(windows.BRIDGE)])
+            self.assertTrue(options['creationflags'] & subprocess.ABOVE_NORMAL_PRIORITY_CLASS)
+            return spawn([sys.executable, '-I', '-B', '-c', child], **options)
+
+        with patch.object(windows.subprocess, 'Popen', side_effect=synthetic):
+            source = windows.Source()
+        self.addCleanup(source.close)
+        self.assertIsInstance(source.output, io.BufferedReader)
+        frames = queue.Queue()
+        def read():
+            try:
+                for frame in source.frames():
+                    frames.put(frame)
+            except RuntimeError as exc:
+                frames.put(exc)
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        source.command('on')
+        self.assertEqual(frames.get(timeout=5), (12, [(320.,240.,50.)]))
+        source.command(100)
+        self.assertEqual(frames.get(timeout=5), (4, [(321.,240.,50.)]))
+        self.assertEqual(frames.get(timeout=5), (12, []))
+        source.command('stop')
+        reader.join(5)
+        self.assertFalse(reader.is_alive())
+        self.assertIsInstance(frames.get_nowait(), RuntimeError)
+        self.assertEqual(source.p.wait(timeout=2), 0)
