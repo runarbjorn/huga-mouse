@@ -103,7 +103,9 @@ Launch the installed executable through the Windows shell with `--verify` to tes
 
 ### Connection recovery
 
-On Windows, dedicated capture, input and SmartCU hook threads request above-normal scheduling. The main process keeps its usual priority. When input is delayed by over 25 ms the consumer can skip redundant motion samples with the same switch state and marker count. Switch transitions and marker loss remain ordered. Samples older than 120 ms still trigger the stale-input safeguard.
+On Windows, dedicated capture, input and SmartCU hook threads request above-normal scheduling. SmartNAV compatibility mode also starts its separate camera bridge at above-normal priority on every connection. During capture the bridge asks Windows to honor its 1 ms timer request even in the background, which can increase power use. The main process keeps its usual priority.
+
+When input is delayed by over 25 ms the consumer can skip redundant motion samples with the same switch state and marker count. Switch transitions and marker loss remain ordered. Samples older than 120 ms still trigger the stale-input safeguard.
 
 When desktop input becomes unavailable, Huga Mouse drops stale button events and waits for pointer access. A camera error or four seconds without frames triggers a reconnect after 1, 2, 4, 8 and then 15 seconds between attempts. The interval resets after stable operation. Automatic startup also retries when the camera is initially absent. An intentional pause survives reconnects. Missing reflective markers alone do not restart the camera. Timed tests and handovers that require returning control to SmartNAV are excluded. Run `python -B check_reconnect.py` on a graphical desktop to test these paths with a simulated source and cursor.
 

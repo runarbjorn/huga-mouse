@@ -2,6 +2,7 @@ from language import tr
 from motion import DesktopUnavailable
 import ctypes as c
 from ctypes import wintypes as w
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -191,11 +192,17 @@ class Mouse:
 
 class Source:
     def __init__(self):
+        # The camera DLL also has its own producer threads. Give the bridge
+        # scheduling priority from startup, before it creates those threads.
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.ABOVE_NORMAL_PRIORITY_CLASS
         self.p = subprocess.Popen([str(BRIDGE)], stdin=-1, stdout=-1, stderr=-1,
-                                  creationflags=subprocess.CREATE_NO_WINDOW, bufsize=0)
+                                  creationflags=flags, bufsize=0)
+        # Raw FileIO iteration reads one byte at a time. Buffer only the frame
+        # stream so commands stay immediate even when the child is exiting.
+        self.output = io.BufferedReader(self.p.stdout)
 
     def frames(self):
-        for line in self.p.stdout:
+        for line in self.output:
             values = line.split()
             points = list(map(float, values[1:]))
             yield int(values[0]), list(zip(points[::3], points[1::3], points[2::3]))
@@ -211,5 +218,5 @@ class Source:
         except (OSError, subprocess.TimeoutExpired):
             self.p.kill()
             self.p.wait()
-        for stream in (self.p.stdin, self.p.stdout, self.p.stderr):
+        for stream in (self.p.stdin, self.output, self.p.stderr):
             stream.close()
