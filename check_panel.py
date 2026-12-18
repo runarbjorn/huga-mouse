@@ -39,6 +39,31 @@ def check():
             assert a.tabs.index('current')==i
             node=a.tabs.winfo_children()[i]
             assert node.winfo_reqheight()<=node.winfo_height()+2,(i,node.winfo_reqheight(),node.winfo_height())
+        from updates import Update
+        available=Update('a'*40,{}, {},False)
+        with patch('updates.check',return_value=available) as check_update, patch('updates.install') as install:
+            a.updates.button.invoke()
+            spin(.35)
+            check_update.assert_called_once()
+            assert a.updates.pending==available and not install.called
+            a.build()
+            a.updates.button.invoke()
+            spin(.35)
+            install.assert_called_once_with(available)
+            assert a.updates.installed and a.updates.button.instate(['disabled'])
+            node=a.tabs.winfo_children()[5]
+            assert node.winfo_reqheight()<=node.winfo_height()+2,(node.winfo_reqheight(),node.winfo_height())
+        a.nav[1].invoke()
+        spin()
+        options=next(w for w in a.tabs.winfo_children()[1].winfo_children() if w.winfo_class()=='TNotebook')
+        for i in (1,0):
+            options.select(i)
+            spin()
+            tab=options.winfo_children()[i]
+            assert tab.winfo_height()+2>=tab.winfo_reqheight()
+        for key,value in [('press_ms',90),('drag_px',11),('after_ms',220)]:
+            a.vars[key].set(value)
+            assert a.cfg[key]==value
         a.nav[0].invoke()
         a.vars['speed_x'].set(13)
         assert a.cfg['speed_y']==13
@@ -63,6 +88,22 @@ def check():
             a.select_device('pointer',remember=False)
             spin()
             assert a.device=='pointer'
+            assert 'speed_x' not in a.vars and 'fine_gain' in a.vars
+            assert a.mode_buttons['precision'].winfo_manager()
+            assert a.mode_buttons['precision'].instate(['disabled'])
+            def children(node):
+                for child in node.winfo_children():
+                    yield child
+                    yield from children(child)
+            assist=next(w for w in children(a.tabs) if w.winfo_class()=='TCheckbutton'
+                        and str(w['variable'])==str(a.vars['pointer_assist']))
+            assist.invoke()
+            spin()
+            assert a.cfg['pointer_assist'] and a.mode_buttons['precision'].instate(['!disabled'])
+            a.vars['travel_gain'].set(190)
+            assert a.cfg['travel_gain']==190
+            assist.invoke()
+            assert not a.cfg['pointer_assist']
             a.begin()
             spin(.3)
             assert a.source and a.frames>0 and a.control.dwell_action=='none'
@@ -73,6 +114,10 @@ def check():
             a.toolbar.destroy()
             a.toolbar=None
             spin()
+            a.select_device('usb',remember=False)
+            spin()
+            assert 'speed_x' in a.vars and 'fine_gain' not in a.vars
+            assert a.cfg['speed_x']==13
         print('standalone system pointer OK',flush=True)
         if WIN:
             import tray

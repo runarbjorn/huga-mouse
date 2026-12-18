@@ -52,7 +52,9 @@ def clean(values):
             if type(new) is int and not 0<=new<=10000:
                 continue
             cfg[k] = new
-    for key, lo,hi in [('speed_x',1,80),('speed_y',1,80),('delay',350,4000),('radius',2,80),
+    for key, lo,hi in [('press_ms',0,500),('drag_px',0,30),('after_ms',0,500),
+                       ('fine_gain',20,100),('travel_gain',100,300),('travel_speed',300,2400),
+                       ('speed_x',1,80),('speed_y',1,80),('delay',350,4000),('radius',2,80),
                        ('threshold',30,253),('rotation',0,270),('smooth',0,300)]:
         cfg[key] = max(lo,min(hi,cfg[key]))
     if cfg['classic']:

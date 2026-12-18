@@ -1,5 +1,6 @@
 """Huga Mouse – control panel and frame pump. No input is injected in preview mode."""
 from language import tr
+from collections import ChainMap
 import copy
 import os
 import queue
@@ -11,8 +12,9 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog, filedialog
 import profiles
 import devices
+import updates
 import smartnav_usb
-from motion import Controller, defaults, ACTIONS, KEYS
+from motion import Controller, defaults, ACTIONS, KEYS, DesktopUnavailable
 
 WIN = os.name=='nt'
 if WIN:
@@ -27,9 +29,43 @@ else:
 from panel import Panel, CODES, LABEL, MINT, SUB, FIELD, FG, BG, PANEL
 
 
+def input_samples(events):
+    """Skip intermediate motion in a backlog, preserving each switch and marker edge."""
+    last = pending = None
+    while True:
+        if pending is None:
+            try:
+                pending = events.get(timeout=.025)
+            except queue.Empty:
+                yield None
+                continue
+        stamp, frame = pending
+        if isinstance(frame, Exception):
+            yield pending
+            return
+        state = frame[0], len(frame[1])
+        sample, pending = pending, None
+        age = time.monotonic() - stamp
+        if state == last and .025 < age <= .12:
+            # Bound work even if a producer continually refills the queue.
+            for _ in range(16):
+                try:
+                    following = events.get_nowait()
+                except queue.Empty:
+                    break
+                entry = following[1]
+                if isinstance(entry, Exception) or (entry[0], len(entry[1])) != state:
+                    pending = following
+                    break
+                sample = following
+        last = state
+        yield sample
+
+
 class App(Panel):
     def __init__(self, root, preview=False):
         self.root, self.preview = root, preview
+        self.updates = updates.Controls(root)
         self.can_restore=WIN and platform.SN.is_file()
         legacy=self.can_restore and platform.SN.with_name('cameradll.dll').is_file() and platform.BRIDGE.is_file()
         self.options=devices.choices(legacy)
@@ -51,7 +87,7 @@ class App(Panel):
         self.mouse = platform.Mouse()
         self.name, self.profiles = profiles.read()
         self.cfg = self.profiles[self.name]
-        self.control = Controller(self.mouse,self.cfg,preview)
+        self.control = self.make_controller(preview)
         self.source = self.toolbar = None
         self.nano_job=None
         self.nano_job_action=None
@@ -89,6 +125,11 @@ class App(Panel):
         self.input_error = None
         self.switch_events = queue.SimpleQueue()
         self.return_to_vendor = self.closed = self.busy = False
+        self.retry_id=None
+        self.retry_delay=1
+        self.desktop_wait=False
+        self.recover=False
+        self.resume_paused=False
         self.frames = self.fps = self.draw_time = self.key_time = self.last_data = 0
         self.epoch = time.monotonic()
         self.info = tk.StringVar(value=tr('Ready'))
@@ -118,6 +159,12 @@ class App(Panel):
             self.try_button.state(['disabled'])
         if WIN:
             platform.c.windll.winmm.timeBeginPeriod(1)
+
+    def make_controller(self,test):
+        # Nano already applies gain through SmartCU/Raw Accel. Keep the shared
+        # profile live for dwell and shortcuts without applying pointer gain twice.
+        cfg=ChainMap({'pointer_assist':False},self.cfg) if self.device=='nano' else self.cfg
+        return Controller(self.mouse,cfg,test=test)
 
     def track_state(self,event):
         if event.widget is self.root and WIN and not self.closed:
@@ -167,6 +214,8 @@ class App(Panel):
                 self.nano_status.set(str(error))
         if choice!='nano':
             self.stop_smart()
+        if rebuild:
+            self.cancel_retry()
         self.device=choice
         self.last_points=self.last_display=None
         self.control.reset()
@@ -231,8 +280,14 @@ class App(Panel):
 
     def build_pointer_movement(self):
         if self.device!='nano':
+            self.section(tr('Speed and precision'))
+            self.check('pointer_assist',tr('Adjust system pointer movement'))
+            self.slider('fine_gain',tr('Small movements'),20,100,' %')
+            self.slider('travel_gain',tr('Fast movements'),100,300,' %')
+            self.slider('travel_speed',tr('Full speed at'),300,2400,' px/s')
             self.section(tr('System pointer'))
-            self.help(tr('Adjust your pointer speed in system settings.'))
+            self.help(tr('Applies to all mice on this desktop. Move slowly for fine control and faster to cross the screen. Pause returns to unmodified movement.'))
+            self.help(tr('Precision mode keeps the lower speed even during large movements. Your mouse still controls its own switches.'))
             return
         if not nano_motion.HELPER.is_file():
             self.section('HeadMouse Nano')
@@ -516,8 +571,10 @@ class App(Panel):
         self.combo(row,{i:str(i)+'°' for i in range(0,360,90)},self.cfg['rotation'],lambda v:self.change('rotation',v),7)
         self.check('absolute',tr('Absolute positioning'))
         self.help(tr('With absolute positioning off, movement starts at the current pointer location. Select “Center pointer” to reset the center.'))
-    def build_dwell(self):
-        self.section(tr('Dwell clicks'))
+
+    def build_dwell(self,heading=True):
+        if heading:
+            self.section(tr('Dwell clicks'))
         self.check('dwell',tr('Click automatically when the pointer stops'))
         self.slider('delay',tr('Dwell time'),350,4000,' ms')
         self.slider('radius',tr('Movement tolerance'),2,80,' px')
@@ -576,16 +633,30 @@ class App(Panel):
                 self.combo(row,{k:LABEL[k] for k in ACTIONS},self.cfg['switch'+n],lambda v,i=n:self.change('switch'+i,v))
                 self.check('sticky'+n,tr('Toggle'),row)
             self.check('release_click',tr('Click on release'))
-            self.check('assist',tr('Briefly hold the pointer still after a click'))
         ttk.Button(self.row(),text=tr('Test clicks on a blue screen · 25 s'),command=self.click_test).pack(anchor='w')
         if self.device=='nano' and nano_motion.HELPER.is_file():
             self.build_hold_scroll()
-        else:
+        elif self.device in ('pointer','nano'):
             self.build_dwell()
+        else:
+            options=ttk.Notebook(self.page_frame,style='Click.TNotebook')
+            options.pack(fill='x')
+            for title in ('Click assist','Dwell clicks'):
+                options.add(ttk.Frame(options,style='Body.TFrame'),text=tr(title),padding=self.px(4))
+            self.tab=self.card(options.winfo_children()[0],15)
+            self.check('assist',tr('Enable click assist'))
+            self.slider('press_ms',tr('Hold still on press'),0,500,' ms')
+            self.slider('drag_px',tr('Drag tolerance'),0,30,' px')
+            self.slider('after_ms',tr('Hold still after click'),0,500,' ms')
+            self.help(tr('Hold the left switch, then move beyond the tolerance to drag.'))
+            self.tab=self.card(options.winfo_children()[1],15)
+            self.build_dwell(heading=False)
         self.page(tr('Shortcuts'))
         self.section(tr('Keyboard'))
         for i,key in enumerate(KEYS):
-            if self.device in ('pointer','nano') and key!='pause':
+            if self.device=='nano' and key!='pause':
+                continue
+            if self.device=='pointer' and key not in ('pause','precision'):
                 continue
             row=self.row()
             ttk.Label(row,text=LABEL[key],width=15).pack(side='left')
@@ -621,7 +692,7 @@ class App(Panel):
             row=self.row()
             self.button(row,tr('Movement'),lambda:self.tabs.select(0)).pack(side='left')
             self.button(row,tr('Clicks'),lambda:self.tabs.select(1)).pack(side='left',padx=self.px(8))
-            if nano_motion.HELPER.is_file():
+            if nano_motion.HELPER.is_file() and not getattr(sys,'frozen',False):
                 self.login_toggle=ttk.Checkbutton(self.row(),text=tr('Start at Windows sign-in'),
                     variable=self.login_enabled,command=self.toggle_login)
                 self.login_toggle.pack(fill='x')
@@ -632,7 +703,7 @@ class App(Panel):
                 elif not self.login_checked:
                     self.login_checked=True
                     self.check_login()
-            else:
+            elif not nano_motion.HELPER.is_file():
                 self.help(tr('Install the optional Windows Nano component and Raw Accel driver. See the setup guide.'))
         elif self.device=='pointer':
             self.help(tr('Adjust your pointer speed in system settings.'))
@@ -664,7 +735,9 @@ class App(Panel):
         self.section(tr('Huga Mouse'))
         if WIN:
             self.help(tr('Minimize or close to hide the window in the system tray. Click the tray icon or launch HugaMouse.exe to reopen it.'))
-        self.button(self.row(),tr('Quit Huga Mouse'),self.close,'exit').pack(anchor='w')
+        row=self.row()
+        self.updates.build(self,row)
+        self.button(row,tr('Quit Huga Mouse'),self.close,'exit').pack(side='right')
 
     def check_login(self):
         try:
@@ -700,6 +773,11 @@ class App(Panel):
         if self.device in ('pointer','nano') and key=='dwell':
             with self.input_lock:
                 self.control.dwell_action='left' if value else 'none'
+        if key=='pointer_assist':
+            self.last_display=None
+            self.control.precision=False
+            self.run_state=None
+            self.update_runbox()
         if key=='classic':
             if value:
                 self.cfg.update(speed_x=min(20,self.cfg['speed_x']),speed_y=min(20,self.cfg['speed_y']),
@@ -728,7 +806,7 @@ class App(Panel):
         with self.input_lock:
             self.control.release()
             self.cfg = self.profiles[name]
-            self.control=Controller(self.mouse,self.cfg,self.preview or self.trial)
+            self.control=self.make_controller(self.preview or self.trial)
             if self.device in ('pointer','nano'):
                 self.control.dwell_action='none'
         self.name=name
@@ -769,7 +847,9 @@ class App(Panel):
                 self.note.set(tr('Import failed. ')+str(err))
 
     def toggle(self,key):
-        if self.device in ('pointer','nano') and key!='pause':
+        if self.device=='nano' and key!='pause':
+            return
+        if self.device=='pointer' and key!='pause' and not (key=='precision' and self.cfg['pointer_assist']):
             return
         if (self.source or self.smart_session) and not self.preview and not self.trial:
             with self.input_lock:
@@ -793,7 +873,9 @@ class App(Panel):
                   compound='left').pack(side='left',padx=self.px(10))
         self.compact={}
         for k in ('pause','center','precision','scroll'):
-            if self.device in ('pointer','nano') and k!='pause':
+            if self.device=='nano' and k!='pause':
+                continue
+            if self.device=='pointer' and k!='pause' and not (k=='precision' and self.cfg['pointer_assist']):
                 continue
             btn=self.button(wrap,LABEL[k],lambda key=k:self.toggle(key),k)
             btn.pack(side='left',padx=3)
@@ -834,12 +916,13 @@ class App(Panel):
             return
         from click_test import Target
         self.already_running=bool(self.source)
-        if not self.source:
-            self.begin()
-        if self.source:
-            target=Target(self)
-            handle=target.canvas.winfo_id()
-            with self.input_lock:
+        # Do not process switches between starting the camera and installing the test guard.
+        with self.input_lock:
+            if not self.source:
+                self.begin()
+            if self.source:
+                target=Target(self)
+                handle=target.canvas.winfo_id()
                 self.control.release()
                 self.switch_events=queue.SimpleQueue()
                 self.target=target
@@ -868,9 +951,31 @@ class App(Panel):
         else:
             self.end_target()
 
-    def begin(self,trial=False):
+    def cancel_retry(self):
+        if self.retry_id is not None:
+            self.root.after_cancel(self.retry_id)
+            self.retry_id=None
+        self.recover=False
+        self.retry_delay=1
+        self.resume_paused=False
+
+    def reconnect(self):
+        self.retry_id=None
+        if self.closed or self.source or not self.recover:
+            return
+        # An explicitly opened vendor app takes precedence over background retries.
+        if self.device=='legacy' and platform.vendor():
+            self.cancel_retry()
+            self.note.set(tr('Reconnect cancelled'))
+            return
+        self.begin(retrying=True)
+
+    def begin(self,trial=False,retrying=False,automatic=False):
         if self.preview or self.source or (trial and self.device in ('pointer','nano')):
             return
+        if not retrying:
+            self.cancel_retry()
+            self.recover=automatic and not trial and self.device not in ('pointer','nano')
         self.info.set(tr('Connecting…'))
         self.root.update_idletasks()
         try:
@@ -883,7 +988,9 @@ class App(Panel):
             self.camera_settings()
             self.trial=trial
             self.count=self.detected=self.moves=0
-            self.control=Controller(self.mouse,self.cfg,test=trial)
+            self.control=self.make_controller(trial)
+            self.control.paused=self.resume_paused
+            self.desktop_wait=False
             self.start.state(['disabled'])
             self.try_button.state(['disabled'])
             self.last_data=self.epoch=self.sample=time.monotonic()
@@ -898,6 +1005,8 @@ class App(Panel):
             self.note.set(tr('Minimize or close to hide the window in the system tray. Tracking stays on.') if self.tray and self.tray.ready else tr('Tracking stays on when you minimize the window.'))
             def read(source,events):
                 try:
+                    if WIN:
+                        platform.prioritize_input()
                     for frame in source.frames():
                         events.put((time.monotonic(),frame))
                 except Exception as e:
@@ -909,10 +1018,14 @@ class App(Panel):
                                          name='HugaMus input',daemon=True)
             self.worker.start()
             threading.Thread(target=read,args=(self.source,events),daemon=True).start()
+            if not trial and self.device not in ('pointer','nano') and not self.return_to_vendor:
+                self.recover=True
         except Exception as e:
-            self.failed(str(e))
+            self.failed(e,retry=self.recover)
 
-    def stop(self,restore=False):
+    def stop(self,restore=False,retrying=False):
+        if not retrying:
+            self.cancel_retry()
         if self.worker:
             self.stop_input.set()
             self.worker.join()
@@ -930,14 +1043,23 @@ class App(Panel):
             finally:
                 self.end_target()
 
-    def failed(self,reason):
-        self.stop()
+    def failed(self,reason,retry=False):
+        retry=retry and self.recover and not (self.trial or self.closed or self.target or self.return_to_vendor)
+        if retry and self.source:
+            self.resume_paused=self.control.paused
+        self.stop(retrying=retry)
         self.trial=False
         self.start.state(['!disabled'])
         self.try_button.state(['!disabled'])
         self.info.set(tr('Disconnected'))
         self.note.set(str(reason))
         self.dots=[]
+        if retry:
+            delay=self.retry_delay
+            self.retry_delay=min(15,delay*2)
+            self.info.set(tr('Reconnecting in %d s')%delay)
+            self.retry_id=self.root.after(delay*1000,self.reconnect)
+            return
         if self.root.state() in ('withdrawn','iconic'):
             self.show()
 
@@ -954,15 +1076,13 @@ class App(Panel):
         # Nothing here may enter Tk, including through a widget ID or timer.
         previous=None
         try:
-            while not stop.is_set():
-                try:
-                    item=events.get(timeout=.025)
-                except queue.Empty:
-                    item=None
-                now=time.monotonic()
-                if stop.is_set() or (self.trial and now-self.epoch>=20):
-                    return
+            if WIN:
+                platform.prioritize_input()
+            for item in input_samples(events):
                 with self.input_lock:
+                    now=time.monotonic()
+                    if stop.is_set() or (self.trial and now-self.epoch>=20):
+                        return
                     c=self.control
                     if now-self.last_data>.18:
                         c.release()
@@ -979,32 +1099,45 @@ class App(Panel):
                         c.release()
                         c.last_switch=None
                         continue
-                    if not self.trial and now-self.key_time>.012:
-                        if hasattr(self.mouse,'poll'):
-                            self.mouse.poll()
-                        c.keys(now,pointer_only=self.device in ('pointer','nano'))
-                        self.key_time=now
                     self.last_data=stamp
-                    self.frames+=1
-                    buttons,self.dots=entry
-                    if self.target and buttons!=previous:
-                        self.switch_events.put(buttons)
-                        previous=buttons
-                    if not self.target:
+                    try:
+                        if getattr(self,'desktop_wait',False) or getattr(self.mouse,'pending_up',None):
+                            self.mouse.resume_output()
+                            self.desktop_wait=False
+                        if not self.trial and now-self.key_time>.012:
+                            if hasattr(self.mouse,'poll'):
+                                self.mouse.poll()
+                            c.keys(now,pointer_only=self.device in ('pointer','nano'))
+                            self.key_time=now
+                        self.frames+=1
+                        buttons,self.dots=entry
+                        if self.target and buttons!=previous:
+                            self.switch_events.put(buttons)
+                            previous=buttons
+                        if not self.target:
+                            previous=None
+                        if self.device in ('pointer','nano'):
+                            c.observe_pointer(stamp)
+                        elif self.trial:
+                            self.count+=1
+                            self.detected+=bool(self.dots)
+                            old=self.mouse.pos()
+                            target=c.update(stamp,buttons,self.dots)
+                            if target and target!=old and target==self.mouse.pos():
+                                self.moves+=1
+                        else:
+                            c.update(stamp,buttons,self.dots)
+                        if c.raw is not None:
+                            self.seen=True
+                    except DesktopUnavailable:
+                        # Lock, user switch or a secure desktop can reject cursor I/O.
+                        # Discard this frame and all stale press edges. Keep the camera alive.
+                        self.desktop_wait=True
+                        c.release()
+                        c.last_switch=c.previous_keys=None
+                        c.precision=c.scroll=False
+                        c.activated=False
                         previous=None
-                    if self.device in ('pointer','nano'):
-                        c.observe_pointer(stamp)
-                    elif self.trial:
-                        self.count+=1
-                        self.detected+=bool(self.dots)
-                        old=self.mouse.pos()
-                        target=c.update(stamp,buttons,self.dots)
-                        if target and target!=old and target==self.mouse.pos():
-                            self.moves+=1
-                    else:
-                        c.update(stamp,buttons,self.dots)
-                    if c.raw is not None:
-                        self.seen=True
         except Exception as exc:
             self.input_error=exc
         finally:
@@ -1018,7 +1151,9 @@ class App(Panel):
             while self.target and not self.switch_events.empty():
                 self.target.sample(self.switch_events.get())
             if self.input_error is not None:
-                self.failed(self.input_error)
+                self.failed(self.input_error,retry=True)
+            elif now-self.epoch>10 and now-self.last_data<.18:
+                self.retry_delay=1
             if self.source and self.trial and now-self.epoch>=20:
                 self.stop()
                 self.trial=False
@@ -1049,7 +1184,7 @@ class App(Panel):
                 self.fps=round(self.frames/max(.001,now-getattr(self,'sample',self.epoch)))
                 self.frames=0
                 self.sample=now
-            status=(tr('Paused') if c.paused else tr('Active') if self.device in ('pointer','nano') else tr('Scroll') if c.scroll else tr('Precision') if c.precision else
+            status=(tr('Waiting for desktop') if self.desktop_wait else tr('Paused') if c.paused else tr('Precision') if c.precision else tr('Active') if self.device in ('pointer','nano') else tr('Scroll') if c.scroll else
                           tr('Tracking') if c.raw else tr('Searching') if not self.dots else tr('Waiting'))
             if self.info.get()!=status:
                 self.info.set(status)
@@ -1090,7 +1225,7 @@ class App(Panel):
         else:
             self.progress.pack_forget()
         state=(bool(self.source),bool(c.raw),self.fps,len(self.dots),self.nano_active,
-               self.smart_status.get(),self.smart_strength,self.click_delay)
+               self.smart_status.get(),self.smart_strength,self.click_delay,c.paused,self.cfg['pointer_assist'])
         if state!=getattr(self,'last_display',None):
             self.last_display=state
             self.live.configure(fg=MINT if self.source and c.raw else SUB)
@@ -1101,7 +1236,7 @@ class App(Panel):
                                 (' · '+str(self.smart_strength) if self.smart_session else '')+
                                 '\n'+tr('Click assistance')+'   '+str(self.click_delay)+' ms')
             elif self.device=='pointer':
-                self.status.set(tr('Dwell clicks only'))
+                self.status.set(tr('Pointer gain active') if self.cfg['pointer_assist'] and self.source and not c.paused else tr('Standard pointer speed'))
         if self.device in ('pointer','nano'):
             return
         points=(bool(self.source),self.dots,self.cfg['min_area'],self.cfg['max_area'])
@@ -1156,8 +1291,8 @@ if __name__=='__main__':
             if not app.tray or not app.tray.ready:
                 root.deiconify()
             root.after(250,app.login)
-        if '--start' in sys.argv:
-            root.after(250,app.login if app.device=='nano' else app.begin)
+        elif '--start' in sys.argv:
+            root.after(250,app.login if app.device=='nano' else lambda:app.begin(automatic=True))
         if '--trial' in sys.argv:
             root.after(250,lambda:app.begin(True))
         if '--click-test' in sys.argv:

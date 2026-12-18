@@ -19,7 +19,7 @@ sudo apt-get install python3-tk python3-usb libusb-1.0-0 libxtst6
 base="${XDG_DATA_HOME:-$HOME/.local/share}"
 dest="$base/hugamus"
 mkdir -p "$dest" "$base/applications"
-for file in devices.py language.py hugamus.py panel.py controls.zip hugamus.png x11.py motion.py profiles.py smartnav_usb.py click_test.py LICENSE-linuxtrack; do
+for file in devices.py language.py hugamus.py updates.py panel.py controls.zip hugamus.png x11.py motion.py profiles.py smartnav_usb.py click_test.py LICENSE-linuxtrack; do
     install -m 644 "$file" "$dest/$file"
 done
 settings="${XDG_CONFIG_HOME:-$HOME/.config}/hugamus/profiles.json"

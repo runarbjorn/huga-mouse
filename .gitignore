@@ -40,6 +40,7 @@ last-click-test*
 runtime/
 /Nano movement/
 artifacts/
+.huga-backup-*/
 recordings/
 *.csv
 *.jsonl

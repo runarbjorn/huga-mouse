@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 from language import tr
 import profiles
@@ -24,6 +25,8 @@ def remember_smart(enabled):
 
 
 def startup(action='status'):
+    if getattr(sys, 'frozen', False):
+        raise OSError(tr('Could not check Windows startup.'))
     proc=command('startup', action)
     try:
         proc.wait(timeout=4)
@@ -59,7 +62,7 @@ def save(gain, smoothing, jitter=0):
 
 
 def command(*args):
-    return subprocess.Popen([str(HELPER), *map(str, args)], stdout=subprocess.PIPE,
+    return subprocess.Popen([str(HELPER), *map(str, args)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace',
                             creationflags=subprocess.CREATE_NO_WINDOW)
 

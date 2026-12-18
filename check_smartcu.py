@@ -32,6 +32,9 @@ def verify():
     with ExitStack() as stack:
         os.environ['HUGAMOUSE_INPUT']='usb'
         tmp=Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        helper=tmp/'NanoMotion.exe'
+        helper.touch()
+        stack.enter_context(patch.object(h.nano_motion,'HELPER',helper))
         stack.enter_context(patch.object(tray,'Tray',side_effect=OSError))
         stack.enter_context(patch.object(h.profiles,'BASE',tmp))
         stack.enter_context(patch.object(h.profiles,'FILE',tmp/'profiles.json'))

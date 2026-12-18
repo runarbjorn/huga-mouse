@@ -26,7 +26,29 @@ The [libusb Windows guide](https://github.com/libusb/libusb/wiki/Windows#driver-
 
 - `python smartnav_usb.py --check` reads descriptors and verifies the local firmware. It does not claim the interface or prove streaming capability.
 - `python smartnav_usb.py --sample` opens the camera, initializes it and counts valid frames, dots and button state changes. The five-second capture starts after initialization. No pointer or click commands are issued.
-- A physical SmartNav 4 matched the required USB descriptors on Windows. Tests with a simulated device cover cold and warm startup, transfer boundaries, marker parsing and resource cleanup. Physical Direct USB streaming has not yet been verified on either operating system.
+- A simulated camera covers cold and warm startup, transfer boundaries, marker parsing and resource cleanup. Startup from an unpowered camera and physical Linux USB streaming still need verification.
+
+### Windows tracking and click test
+
+On 12 December 2026, a physical SmartNav 4 ran for 25 seconds through WinUSB using the Direct USB code at `9b0ab03`. The camera was already powered. Before switching drivers the compatibility panel showed one marker at 100 frames/s. SmartNAV and the compatibility bridge were closed during the test. Dwell clicks were off.
+
+| Measurement | Result |
+| --- | --- |
+| Valid frames | 2,502 (about 100 frames/s) |
+| Frames with a tracked marker | 2,500 (99.92%) |
+| Pointer moves confirmed by reading the Windows cursor position | 1,488 |
+| Switch 1 | 6 presses, 6 completed right clicks |
+| Switch 2 | 6 presses, 6 completed left clicks |
+
+The test window counted button presses and releases separately from the switch states in the USB stream. Both switches finished released. After restoring the original driver, the compatibility panel again showed one tracked marker.
+
+The operator reported that the two physical controls were reversed in that run. Equal totals for each button could not reveal the reversal. Direct USB now maps active-low bit 0 to switch 2 and bit 1 to switch 1 before applying the profile. The Windows compatibility bridge and saved switch assignments are unchanged. When testing, press the physical left control first and check that the **Left** counter increases before trying the right control.
+
+Two earlier runs recorded 88 of 1,299 frames with a dot and zero of 2,503 respectively. Neither recorded switch changes. Confirm that the marker is visible and the operator is ready before starting a timed test. This short run did not test sustained use or startup after a power cycle.
+
+### Follow-up after correcting switch order
+
+The guided test requested the left control first, then the right. The target recorded a left press and release at 3.03–3.09 seconds, then a right press and release at 4.05 seconds. Switch 2 and switch 1 each registered once. A separate three-minute desktop trial then received 18,011 frames and confirmed 7,775 cursor moves. The controller tracked a marker in 10,821 frames (60.08%). Tracking dropped out, resumed, then dropped out again while frames continued to arrive. The compatibility panel also showed zero markers just after the original driver was restored. The test did not establish why tracking stopped or whether the marker remained in view.
 
 ## Optional Windows camera bridge
 
@@ -42,7 +64,9 @@ This is a version-specific native interface. Other library builds can have diffe
 
 ## Movement
 
-The SmartNAV-style profile implements independent adaptive filters for the two axes. The input is the change in marker position measured in a 640 × 480 coordinate system. The controller converts this to logical display units, applies the selected speed and filters each axis separately.
+System pointer mode optionally scales desktop movement. The speed curve interpolates between fine and travel gains, retaining fractional pixels across small steps. Precision mode uses only the fine gain. The first sample, long delays and large cursor jumps establish a new reference. Pause disables corrections and dwell clicks. As this operates on the desktop cursor, it can affect any mouse and some applications may reposition the cursor independently. This feature cannot alter a sensor's resolution.
+
+For camera inputs, the SmartNAV-style profile implements independent adaptive filters for the two axes. The input is the change in marker position measured in a 640 × 480 coordinate system. The controller converts this to logical display units, applies the selected speed and filters each axis separately.
 
 [SmartAxis and SmartMotion](../motion.py) implement the position estimate. For smoothing values from 10 to 120, the filter divides the absolute position error by the selected smoothing value minus nine and caps the result at one. The regularized incomplete beta function with parameters 3 and 0.5 sets the process variance for the next prediction. Relative mode sends whole-unit differences to the operating system. Windows pointer speed and acceleration still apply.
 
