@@ -17,6 +17,13 @@ BRIDGE = Path(__file__).resolve().with_name("Camera.exe")
 CALLBACK = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 
 
+def prioritize_input():
+    """Best effort, scoped to a dedicated worker for its lifetime."""
+    K.GetCurrentThread.restype = w.HANDLE
+    K.SetThreadPriority.argtypes = (w.HANDLE, c.c_int)
+    return bool(K.SetThreadPriority(K.GetCurrentThread(), 1))  # THREAD_PRIORITY_ABOVE_NORMAL
+
+
 def program_files():
     shell = c.WinDLL('shell32')
     path = c.create_unicode_buffer(260)

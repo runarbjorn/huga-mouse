@@ -113,7 +113,8 @@ class ClickGuard:
 
 
 def run(parent_id, settings, stop, ready):
-    from windows import RelativeInput
+    from windows import RelativeInput, prioritize_input
+    prioritize_input()
     user = c.WinDLL('user32', use_last_error=True)
     kernel = c.WinDLL('kernel32', use_last_error=True)
     timer_resolution = c.WinDLL('winmm')

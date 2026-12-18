@@ -29,6 +29,39 @@ else:
 from panel import Panel, CODES, LABEL, MINT, SUB, FIELD, FG, BG, PANEL
 
 
+def input_samples(events):
+    """Skip intermediate motion in a backlog, preserving each switch and marker edge."""
+    last = pending = None
+    while True:
+        if pending is None:
+            try:
+                pending = events.get(timeout=.025)
+            except queue.Empty:
+                yield None
+                continue
+        stamp, frame = pending
+        if isinstance(frame, Exception):
+            yield pending
+            return
+        state = frame[0], len(frame[1])
+        sample, pending = pending, None
+        age = time.monotonic() - stamp
+        if state == last and .025 < age <= .12:
+            # Bound work even if a producer continually refills the queue.
+            for _ in range(16):
+                try:
+                    following = events.get_nowait()
+                except queue.Empty:
+                    break
+                entry = following[1]
+                if isinstance(entry, Exception) or (entry[0], len(entry[1])) != state:
+                    pending = following
+                    break
+                sample = following
+        last = state
+        yield sample
+
+
 class App(Panel):
     def __init__(self, root, preview=False):
         self.root, self.preview = root, preview
@@ -972,6 +1005,8 @@ class App(Panel):
             self.note.set(tr('Minimize or close to hide the window in the system tray. Tracking stays on.') if self.tray and self.tray.ready else tr('Tracking stays on when you minimize the window.'))
             def read(source,events):
                 try:
+                    if WIN:
+                        platform.prioritize_input()
                     for frame in source.frames():
                         events.put((time.monotonic(),frame))
                 except Exception as e:
@@ -1041,15 +1076,13 @@ class App(Panel):
         # Nothing here may enter Tk, including through a widget ID or timer.
         previous=None
         try:
-            while not stop.is_set():
-                try:
-                    item=events.get(timeout=.025)
-                except queue.Empty:
-                    item=None
-                now=time.monotonic()
-                if stop.is_set() or (self.trial and now-self.epoch>=20):
-                    return
+            if WIN:
+                platform.prioritize_input()
+            for item in input_samples(events):
                 with self.input_lock:
+                    now=time.monotonic()
+                    if stop.is_set() or (self.trial and now-self.epoch>=20):
+                        return
                     c=self.control
                     if now-self.last_data>.18:
                         c.release()
