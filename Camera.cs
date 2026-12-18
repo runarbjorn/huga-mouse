@@ -16,6 +16,11 @@ static class Camera {
     static extern IntPtr LoadLibraryEx(string name, IntPtr file, uint flags);
     [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
     [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+    [StructLayout(LayoutKind.Sequential)]
+    struct PowerState { public uint Version, ControlMask, StateMask; }
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool GetProcessInformation(IntPtr process, int kind, ref PowerState state, int size);
+    [DllImport("kernel32.dll")] static extern bool SetProcessInformation(IntPtr process, int kind, ref PowerState state, int size);
     [DllImport(Library, EntryPoint="??0CameraSystem@NaturalPoint@@QAE@H@Z", CallingConvention=Method, ExactSpelling=true)]
     static extern IntPtr Create(IntPtr self, int id);
     [DllImport(Library, EntryPoint="??1CameraSystem@NaturalPoint@@QAE@XZ", CallingConvention=Method, ExactSpelling=true)]
@@ -67,6 +72,22 @@ static class Camera {
         }
         quit=true;
     }
+    static void HonorCaptureTimer(){
+        // Windows can ignore a background process's timer request. A 15.6 ms
+        // polling interval batches frames from this 100 Hz camera in pairs.
+        const int ProcessPowerThrottling=4;
+        const uint IgnoreTimerResolution=0x4;
+        var state=new PowerState{Version=1};
+        int size=Marshal.SizeOf(typeof(PowerState));
+        IntPtr process=GetCurrentProcess();
+        try{
+            if(!GetProcessInformation(process,ProcessPowerThrottling,ref state,size))return;
+            state.ControlMask|=IgnoreTimerResolution;
+            state.StateMask&=state.ControlMask & ~IgnoreTimerResolution;
+            // Best effort, local to this bridge. Leave CPU policy alone.
+            SetProcessInformation(process,ProcessPowerThrottling,ref state,size);
+        }catch(EntryPointNotFoundException){} // Older Windows versions.
+    }
     static void ReadFrames(IntPtr self){
         IntPtr queue=Buffer(self), camera=GetCamera(self);
         if(queue==IntPtr.Zero || camera==IntPtr.Zero)throw new IOException("Missing frame queue");
@@ -117,9 +138,13 @@ static class Camera {
             try{
                 Probe(self);
                 if(Start(self,1,1)==0)throw new IOException("SmartNav 4 startup failed");
-                timeBeginPeriod(1);
-                try{ Empty(self,1);ReadFrames(self); }
-                finally{timeEndPeriod(1);Dark(self);IrOff(self);Stop(self);}
+                bool timer=timeBeginPeriod(1)==0;
+                try{
+                    if(timer)HonorCaptureTimer();
+                    Empty(self,1);
+                    ReadFrames(self);
+                }
+                finally{if(timer)timeEndPeriod(1);Dark(self);IrOff(self);Stop(self);}
             }finally{Destroy(self);Marshal.FreeHGlobal(self);}
             return 0;
         }catch(Exception e){Console.Error.WriteLine(e.Message);return 1;}
