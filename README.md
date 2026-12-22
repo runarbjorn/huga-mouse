@@ -51,7 +51,7 @@ Keep the application folder in a stable location. Leave the Nano on its normal m
 
 1. Open **HugaMouse.exe** and select **Devices → Input device → HeadMouse Nano · SmartCU**. Selecting a device does not apply a speed or start a filter. Camera lighting, dot tracking, camera switches and firmware controls are hidden.
 2. Under **Movement**, set your own speed (50–300%) and SmartCU strength (10–120). **Turn on SmartCU** saves and applies the chosen speed and sets the driver's smoothing and damping to zero. Use **Apply movement settings** after changing the speed. Strength updates live. To use the driver's smoothing or small movement damping instead, turn off SmartCU first.
-3. Under **Clicks**, set **Delay before dragging** from 0 to 500 ms. Zero disables assistance. With SmartCU active, small movements during the first part of a press are discarded. Release early to click or hold longer to drag. Nano dwell controls are under **Behavior**.
+3. Under **Clicks**, set **Delay before dragging** from 0 to 500 ms (default 150 ms). Zero disables assistance. SmartCU suppresses small movements only at the start of a left press. Release early to click or hold longer to drag. Nano dwell controls are under **Behavior**.
 4. To restore these settings at Windows sign-in, enable **Start at Windows sign-in** under **Devices** after saving a speed. Disable it there before moving the folder. Open the tray icon to return to settings. **Use Windows movement** removes the Nano speed profile and stops the filter.
 
 Speed is device-specific. SmartCU smoothing and click assistance can affect other mice. Windows handles monitor transitions. The filter operates on desktop movement, independently of the NaturalPoint camera software. Preferences are per Windows user. Camera profiles, device selection and Nano settings are stored separately.
@@ -60,7 +60,7 @@ Speed is device-specific. SmartCU smoothing and click assistance can affect othe
 
 Turn on SmartCU, then enable **Clicks → Hold the right button to scroll**. This optional setting replaces right-button dragging while active. It can affect other mice. The left button is unchanged.
 
-- Tap and release for a right click. Hold past **Hold time** (100–1000 ms, initially 200 ms), then move your head to scroll. The pointer stays in place. A release without a scroll step normally gives one right click. Releasing after scrolling stops the gesture without opening a menu.
+- Tap and release for a right click. Hold past **Hold time** (100–1000 ms, initially 100 ms), then move your head to scroll. The pointer stays in place. A release without a scroll step normally gives one right click. Releasing after scrolling stops the gesture without opening a menu.
 - **Direction** offers both axes, vertical only or horizontal only. Use the separate reverse switches and **Scroll sensitivity** (1–10). Horizontal scrolling requires an application and content that support it.
 - The hold time is independent of the drag delay. A left press, pause or inactivity timeout cancels the gesture. Disable the switch to restore normal right dragging. If another utility such as X-Mouse Button Control also maps a long right press, use one mapping at a time. Huga Mouse does not edit other utilities.
 
@@ -102,6 +102,8 @@ For maintainers, use a clean Windows build environment with Python 3.12, Tk, the
 Launch the installed executable through the Windows shell with `--verify` to test the panel and UIAccess token without claiming the camera. Exit code 0 indicates success and 5 indicates missing UIAccess. Use a current-user Startup shortcut with `--start` to connect at sign-in. Add `--is` for Icelandic. Verify normal use with backup input available before disabling any conflicting startup app.
 
 ### Connection recovery
+
+SmartCU reconnects when desktop access returns after a lock. If its worker exits unexpectedly, Huga Mouse retries with increasing delays up to 15 seconds. Turning SmartCU off cancels retries. Saved click and scroll timings take precedence over the defaults.
 
 On Windows, dedicated capture, input and SmartCU hook threads request above-normal scheduling. SmartNAV compatibility mode also starts its separate camera bridge at above-normal priority on every connection. During capture the bridge asks Windows to honor its 1 ms timer request even in the background, which can increase power use. The main process keeps its usual priority.
 

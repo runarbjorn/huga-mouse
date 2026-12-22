@@ -5,13 +5,16 @@ screens=((-230,1440,2650,3240),(0,0,2560,1440))
 
 class ClickAssistance(unittest.TestCase):
     def test_short_press(self):
-        for down in (0x201,0x204):
-            guard=ClickGuard()
-            guard.button(down,1,250)
-            for t in (1.01,1.10,1.22):
-                self.assertTrue(guard.holds(t,(110,200),(115,202),screens))
-            guard.button(down+1,1.23,250)
-            self.assertFalse(guard.holds(1.231,(110,200),(115,202),screens))
+        guard=ClickGuard()
+        guard.button(0x201,1,150)
+        self.assertTrue(guard.holds(1.14,(110,200),(115,202),screens))
+        guard.button(0x202,1.145,150)
+        self.assertFalse(guard.holds(1.146,(110,200),(115,202),screens))
+
+    def test_right_click_never_holds(self):
+        guard=ClickGuard()
+        guard.button(0x204,1,150)
+        self.assertFalse(guard.holds(1.01,(110,200),(115,202),screens))
 
     def test_hold_for_drag_and_missing_release(self):
         guard=ClickGuard()
@@ -21,9 +24,9 @@ class ClickAssistance(unittest.TestCase):
 
     def test_disabled_and_seam(self):
         guard=ClickGuard()
-        guard.button(0x204,1,0)
+        guard.button(0x201,1,0)
         self.assertFalse(guard.holds(1,(200,300),(203,302),screens))
-        guard.button(0x204,2,250)
+        guard.button(0x201,2,250)
         self.assertFalse(guard.holds(2.01,(200,1440),(200,1439),screens))
         self.assertFalse(guard.holds(2.02,(200,1439),(200,1437),screens))
 

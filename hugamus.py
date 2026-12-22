@@ -94,9 +94,12 @@ class App(Panel):
         self.nano_values=None
         self.nano_status=tk.StringVar()
         self.smart_session=None
+        self.smart_requested=False
+        self.smart_retry_at=0.
+        self.smart_retry_delay=1
         self.smart_strength=30
         self.smart_sent=None
-        self.click_delay=0
+        self.click_delay=150
         self.delay_sent=None
         self.scroll_options=ScrollOptions.load(profiles.BASE) if WIN else None
         self.scroll_sent=None
@@ -337,7 +340,7 @@ class App(Panel):
             state=['disabled'] if self.preview or self.nano_job else ['!disabled']
             self.nano_apply_button.state(state)
             self.nano_reset_button.state(state)
-            on=self.smart_session is not None
+            on=self.smart_requested
             self.nano_smart_button.configure(text=tr('Turn off SmartCU') if on else tr('Turn on SmartCU'),
                                              style='Selected.TButton' if on else 'Main.TButton')
             self.nano_smart_button.state(['!disabled'] if on else state)
@@ -377,6 +380,9 @@ class App(Panel):
     def stop_smart(self):
         self.restore_attempts=0
         self.smart_pending=False
+        self.smart_requested=False
+        self.smart_retry_at=0.
+        self.smart_retry_delay=1
         session,self.smart_session=self.smart_session,None
         if session:
             session.close()
@@ -385,7 +391,7 @@ class App(Panel):
 
     def toggle_smart(self):
         self.restore_attempts=0
-        if self.smart_session:
+        if self.smart_requested:
             self.stop_smart()
             try:
                 nano_motion.remember_smart(False)
@@ -396,7 +402,7 @@ class App(Panel):
             self.run_nano('apply',self.nano_gain.get(),0,0)
 
     def start_smart(self,active):
-        if self.preview or self.smart_session or self.device!='nano':
+        if self.preview or self.smart_requested or self.device!='nano':
             return
         if active[1:]!=(0,0):
             self.nano_status.set(tr('Set Raw Accel smoothing and damping to zero and apply first.'))
@@ -405,20 +411,38 @@ class App(Panel):
         self.nano_jitter.set('0')
         self.nano_gain.set(active[0])
         self.nano_values=active
+        self.smart_requested=True
+        self.sync_smart()
+        self.update_nano_buttons()
+
+    def open_smart_session(self):
         self.smart_sent=0 if self.control.paused else self.smart_strength
         self.delay_sent=self.click_delay
         self.scroll_sent=self.scroll_options
         self.smart_session=nano_smart.Session(self.smart_sent,self.delay_sent,self.scroll_sent)
         self.smart_status.set(tr('Starting…'))
-        self.update_nano_buttons()
 
     def sync_smart(self):
+        if not self.smart_requested:
+            return
+        now=time.monotonic()
         session=self.smart_session
-        if session is None:
+        if self.desktop_wait:
+            # Discard the old hook and pending gestures across desktop switches.
+            if session is not None:
+                session.close()
+                self.smart_session=None
+            self.smart_retry_at=0.
+            if self.smart_status.get()!=tr('Waiting for desktop'):
+                self.smart_status.set(tr('Waiting for desktop'))
             return
         try:
-            if session.proc.poll() is not None or (not session.ready.is_set() and time.monotonic()-session.started>4):
-                raise OSError(tr('SmartCU stopped. You can turn it on again.'))
+            if session is None:
+                if now>=self.smart_retry_at:
+                    self.open_smart_session()
+                return
+            if session.proc.poll() is not None or (not session.ready.is_set() and now-session.started>4):
+                raise OSError('SmartCU worker unavailable')
             strength=0 if self.control.paused else self.smart_strength
             if (strength,self.click_delay,self.scroll_options)!=(self.smart_sent,self.delay_sent,self.scroll_sent):
                 session.update(strength,self.click_delay,self.scroll_options)
@@ -426,12 +450,18 @@ class App(Panel):
                 self.smart_sent=strength
                 self.delay_sent=self.click_delay
             if session.ready.is_set():
+                if now-session.started>=10:
+                    self.smart_retry_delay=1
                 state=tr('Active') if strength else tr('Paused')
                 if self.smart_status.get()!=state:
                     self.smart_status.set(state)
-        except OSError as error:
-            self.stop_smart()
-            self.nano_status.set(str(error))
+        except OSError:
+            if session is not None:
+                session.close()
+            self.smart_session=None
+            self.smart_retry_at=now+self.smart_retry_delay
+            self.smart_retry_delay=min(15,self.smart_retry_delay*2)
+            self.smart_status.set(tr('Reconnecting SmartCU…'))
 
     def apply_nano(self):
         self.restore_attempts=0
@@ -514,7 +544,7 @@ class App(Panel):
             if action=='read':
                 active=tuple(map(int,output.split()))
                 self.nano_active=active
-                self.nano_values=active if self.smart_session or request else nano_motion.saved() or active
+                self.nano_values=active if self.smart_requested or request else nano_motion.saved() or active
                 if self.nano_values!=active:
                     self.nano_status.set(tr('Saved values are inactive. Current speed: %d%%.') % active[0])
                 elif active==(100,0,0):
@@ -624,7 +654,7 @@ class App(Panel):
             self.section(tr('Click assistance'))
             self.slider('click_delay',tr('Delay before dragging'),0,500,' ms',
                         initial=self.click_delay,on_change=self.set_click_delay)
-            self.help(tr('With SmartCU on, hold a button past this delay to drag. Release sooner to click. Set to 0 to disable.'))
+            self.help(tr('SmartCU holds the pointer steady at the start of a left click. Hold longer to drag. Set to 0 to disable.'))
         elif self.device not in ('pointer','nano'):
             self.section(tr('Switches and clicks'))
             for n in ('1','2'):
@@ -851,7 +881,7 @@ class App(Panel):
             return
         if self.device=='pointer' and key!='pause' and not (key=='precision' and self.cfg['pointer_assist']):
             return
-        if (self.source or self.smart_session) and not self.preview and not self.trial:
+        if (self.source or self.smart_requested) and not self.preview and not self.trial:
             with self.input_lock:
                 if key=='center':
                     self.control.center()

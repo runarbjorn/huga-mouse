@@ -5,7 +5,7 @@ from dataclasses import dataclass, asdict
 @dataclass(frozen=True)
 class ScrollOptions:
     enabled: bool = False
-    hold_ms: int = 200
+    hold_ms: int = 100
     sensitivity: int = 5
     axes: int = 0  # both, vertical only, horizontal only
     reverse_x: bool = False

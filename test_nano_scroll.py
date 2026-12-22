@@ -9,9 +9,13 @@ class TestScroll(unittest.TestCase):
         self.g.begin(1.,ScrollOptions(enabled=True))
 
     def test_normal_tap(self):
-        self.assertEqual(self.g.move(1.19,75,200),(0,0))
+        self.assertEqual(self.g.move(1.09,75,200),(0,0))
         self.assertTrue(self.g.finish(1.19))
         self.assertFalse(self.g.finish(1.2))
+
+    def test_default_hold_time(self):
+        self.assertEqual(self.g.move(1.1,0,20),(0,-1))
+        self.assertFalse(self.g.finish(1.12))
 
     def test_directions_and_no_post_scroll_click(self):
         for vector,expected in [((20,1),(1,0)),((-20,1),(-1,0)),
@@ -81,7 +85,7 @@ class WindowsRoute(unittest.TestCase):
                 user.SendInput.side_effect=send
                 now=[0.]
                 events=iter([(0.01,0x201),(0.02,0x202),(0.04,0x204),(.12,0x205),
-                             (.22,0x204),(.35,0x200,30,0),(.43,0x200,20,0),
+                             (.22,0x204),(.30,0x200,30,0),(.33,0x200,20,0),
                              (.46,0x200,-20,0),(.49,0x200,0,20),(.51,0x200,0,-20),
                              (.54,0x205),(.56,0x204,0,0,1),(.58,0x205,0,0,1)])
                 pending=[next(events)]
@@ -101,7 +105,7 @@ class WindowsRoute(unittest.TestCase):
                     return 1
                 user.GetMessageW.side_effect=pump
                 with patch.object(ns.c,'WinDLL',side_effect=[user,kernel,Mock()]),patch.object(ns.time,'monotonic',side_effect=lambda:now[0]):
-                    ns.run(123,[30,48,ScrollOptions(True)],threading.Event(),threading.Event())
+                    ns.run(123,[30,150,ScrollOptions(True)],threading.Event(),threading.Event())
                 self.assertEqual(routed,[0,0]+[1]*9+[0,0])
                 button=2 if swap else 8
                 self.assertEqual(sent,[(button,0),(button*2,0),(4096,120),(4096,-120),(2048,-120),(2048,120)])

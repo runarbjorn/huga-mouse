@@ -93,9 +93,9 @@ class ClickGuard:
         self.until = 0.
 
     def button(self, message, now, delay):
-        if message in (0x201, 0x204):
+        if message == 0x201:
             self.until = now + min(500,max(0,delay))/1000
-        elif message in (0x202, 0x205):
+        elif message in (0x202, 0x204):
             self.until = 0.
 
     def holds(self, now, position, proposed, screens):
@@ -222,7 +222,7 @@ def run(parent_id, settings, stop, ready):
                     scroll.cancel()
             if message != WM_MOUSEMOVE:
                 smart.clear()
-                guard.button(message,now,settings[1] if settings[0] else 0)
+                guard.button(message,now,settings[1] if active and physical else 0)
             elif active:
                 if filter_move(message, event.flags, event.extra):
                     try:

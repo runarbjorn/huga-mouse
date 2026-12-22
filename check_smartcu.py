@@ -42,6 +42,7 @@ def verify():
         stack.enter_context(patch.object(h.nano_motion,'startup',return_value=False))
         command=stack.enter_context(patch.object(h.nano_motion,'command',side_effect=simulate))
         session=stack.enter_context(patch.object(h.nano_smart,'Session'))
+        session.return_value.started=time.monotonic()
         session.return_value.ready.is_set.return_value=True
         session.return_value.proc.poll.return_value=None
         root=tk.Tk()
@@ -61,7 +62,7 @@ def verify():
             assert not app.view.winfo_manager()
             assert not app.mode_buttons['center'].winfo_manager()
             assert not session.called and command.call_args.args==('read',)
-            assert app.nano_gain.get()==100 and app.click_delay==0
+            assert app.nano_gain.get()==100 and app.click_delay==150
             assert app.tabs.index('current')==4
             print('pages',[(p.winfo_reqwidth(),p.winfo_reqheight()) for p in app.tabs.winfo_children()])
             app.nano_gain.set(147)
@@ -85,7 +86,25 @@ def verify():
             wait(lambda:(tmp/'smart-strength.txt').exists() and (tmp/'click-delay.txt').exists())
             assert (tmp/'smart-strength.txt').read_text()=='67'
             assert (tmp/'click-delay.txt').read_text()=='185'
+            app.desktop_wait=True
+            app.sync_smart()
+            assert app.smart_session is None and app.smart_requested
+            app.desktop_wait=False
+            app.sync_smart()
+            session.assert_called_with(67,185,app.scroll_options)
+            assert session.call_count==2
+            session.return_value.proc.poll.return_value=1
+            app.sync_smart()
+            assert app.smart_session is None and app.smart_requested
+            session.return_value.proc.poll.return_value=None
+            wait(lambda:app.smart_session is not None)
+            assert session.call_count==3
+            app.desktop_wait=True
+            app.sync_smart()
             app.nano_smart_button.invoke()
+            app.desktop_wait=False
+            app.sync_smart()
+            assert app.smart_session is None and not app.smart_requested
             assert not h.nano_motion.smart_enabled()
             app.begin()
             wait(lambda:app.nano_job is None)
